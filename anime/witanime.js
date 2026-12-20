@@ -1,14 +1,14 @@
 const mangayomiSources = [{
     "name": "WitAnime",
     "lang": "ar",
-    "baseUrl": "https://witanime.you",
+    "baseUrl": "https://witanime.site",
     "apiUrl": "",
-    "iconUrl": "https://witanime.you/wp-content/uploads/2023/08/cropped-Logo-WITU-192x192.png",
+    "iconUrl": "https://witanime.site/wp-content/uploads/2023/08/cropped-Logo-WITU-192x192.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.22",
+    "version": "0.0.23",
     "pkgPath": "",
-    "notes": "Move settings preferences to source metadata",
+    "notes": "Update domain to witanime.site and normalize relative URLs",
     "preferences": [
         {
             "key": "pref_quality",
@@ -28,17 +28,36 @@ const mangayomiSources = [{
 }];
 
 class DefaultExtension extends MProvider {
+    get baseUrl() {
+        const raw = (this.source && this.source.baseUrl) ? this.source.baseUrl : "https://witanime.site";
+        return raw.replace(/\/+$/, "");
+    }
+
+    // Prevents RhttpUnknownException when cards or episodes return relative paths
+    ensureAbsoluteUrl(url) {
+        if (!url) return "";
+        const trimmed = String(url).trim();
+        if (!trimmed) return "";
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return trimmed;
+        }
+        if (trimmed.startsWith("//")) {
+            return "https:" + trimmed;
+        }
+        return this.baseUrl + (trimmed.startsWith("/") ? trimmed : "/" + trimmed);
+    }
+
     getHeaders(url) {
         return {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://witanime.you/"
+            "Referer": `${this.baseUrl}/`
         };
     }
-    
+
     get supportsLatest() {
         return true;
     }
-    
+
     base64Decode(str) {
         const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
         let raw = str.replace(/=+$/, '');
@@ -67,12 +86,12 @@ class DefaultExtension extends MProvider {
             const byte1 = str.charCodeAt(i++);
             const byte2 = i < str.length ? str.charCodeAt(i++) : NaN;
             const byte3 = i < str.length ? str.charCodeAt(i++) : NaN;
-            
+
             const enc1 = byte1 >> 2;
             const enc2 = ((byte1 & 3) << 4) | (isNaN(byte2) ? 0 : (byte2 >> 4));
             const enc3 = isNaN(byte2) ? 64 : (((byte2 & 15) << 2) | (isNaN(byte3) ? 0 : (byte3 >> 6)));
             const enc4 = isNaN(byte3) ? 64 : (byte3 & 63);
-            
+
             encoded += chars.charAt(enc1) + chars.charAt(enc2) +
                        (enc3 === 64 ? '=' : chars.charAt(enc3)) +
                        (enc4 === 64 ? '=' : chars.charAt(enc4));
@@ -99,18 +118,18 @@ class DefaultExtension extends MProvider {
         }
         return bytes;
     }
-    
+
     async getPopular(page) {
         const client = new Client();
-        const url = page === 1 
-            ? "https://witanime.you/%D9%82%D8%A7%D8%A6%D9%85%D8%A9-%D8%A7%D9%84%D8%A7%D9%86%D9%85%D9%8a/"
-            : `https://witanime.you/%D9%82%D8%A7%D8%A6%D9%85%D8%A9-%D8%A7%D9%84%D8%A7%D9%86%D9%85%D9%8a/page/${page}/`;
-            
+        const url = page === 1
+            ? `${this.baseUrl}/%D9%82%D8%A7%D8%A6%D9%85%D8%A9-%D8%A7%D9%84%D8%A7%D9%86%D9%85%D9%8a/`
+            : `${this.baseUrl}/%D9%82%D8%A7%D8%A6%D9%85%D8%A9-%D8%A7%D9%84%D8%A7%D9%86%D9%85%D9%8a/page/${page}/`;
+
         const res = await client.get(url, this.getHeaders(url));
         if (res.statusCode !== 200) {
             throw new Error(`Failed to fetch popular list: ${res.statusCode}`);
         }
-        
+
         const doc = new Document(res.body);
         const cards = doc.select('div.anime-card-container');
         const list = [];
@@ -118,39 +137,42 @@ class DefaultExtension extends MProvider {
             const titleEl = card.selectFirst('div.anime-card-title h3 a');
             const overlayEl = card.selectFirst('div.anime-card-poster a.overlay');
             const imgEl = card.selectFirst('div.anime-card-poster img');
-            
+
             if (titleEl && imgEl) {
                 const name = titleEl.text.trim();
-                const link = titleEl.getHref || (overlayEl ? overlayEl.getHref : "");
-                const imageUrl = imgEl.getSrc || imgEl.attr('src') || "";
-                list.push({
-                    name: name,
-                    link: link,
-                    imageUrl: imageUrl
-                });
+                const rawLink = titleEl.getHref || (overlayEl ? overlayEl.getHref : "");
+                const link = this.ensureAbsoluteUrl(rawLink);
+                const imageUrl = this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "");
+                if (link) {
+                    list.push({
+                        name: name,
+                        link: link,
+                        imageUrl: imageUrl
+                    });
+                }
             }
         }
-        
+
         const nextEl = doc.selectFirst('a.next.page-numbers');
         const hasNextPage = nextEl !== null;
-        
+
         return {
             list: list,
             hasNextPage: hasNextPage
         };
     }
-    
+
     async getLatestUpdates(page) {
         const client = new Client();
-        const url = page === 1 
-            ? "https://witanime.you/episode/"
-            : `https://witanime.you/episode/page/${page}/`;
-            
+        const url = page === 1
+            ? `${this.baseUrl}/episode/`
+            : `${this.baseUrl}/episode/page/${page}/`;
+
         const res = await client.get(url, this.getHeaders(url));
         if (res.statusCode !== 200) {
             throw new Error(`Failed to fetch latest list: ${res.statusCode}`);
         }
-        
+
         const doc = new Document(res.body);
         const cards = doc.select('div.anime-card-container');
         const list = [];
@@ -158,39 +180,41 @@ class DefaultExtension extends MProvider {
             const titleEl = card.selectFirst('div.anime-card-details div.anime-card-title h3 a');
             const imgEl = card.selectFirst('div.anime-card-poster img');
             const epEl = card.selectFirst('div.episodes-card-title h3 a');
-            
+
             if (titleEl && imgEl) {
                 let name = titleEl.text.trim();
                 if (epEl) {
                     name = name + " - " + epEl.text.trim();
                 }
-                const link = titleEl.getHref || "";
-                const imageUrl = imgEl.getSrc || imgEl.attr('src') || "";
-                list.push({
-                    name: name,
-                    link: link,
-                    imageUrl: imageUrl
-                });
+                const link = this.ensureAbsoluteUrl(titleEl.getHref || "");
+                const imageUrl = this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "");
+                if (link) {
+                    list.push({
+                        name: name,
+                        link: link,
+                        imageUrl: imageUrl
+                    });
+                }
             }
         }
-        
+
         const nextEl = doc.selectFirst('a.next.page-numbers');
         const hasNextPage = nextEl !== null;
-        
+
         return {
             list: list,
             hasNextPage: hasNextPage
         };
     }
-    
+
     async search(query, page, filters) {
         const client = new Client();
         let url = "";
-        
+
         if (query && query.trim().length > 0) {
             url = page === 1
-                ? `https://witanime.you/?s=${encodeURIComponent(query)}&search_param=animes`
-                : `https://witanime.you/page/${page}/?s=${encodeURIComponent(query)}&search_param=animes`;
+                ? `${this.baseUrl}/?s=${encodeURIComponent(query)}&search_param=animes`
+                : `${this.baseUrl}/page/${page}/?s=${encodeURIComponent(query)}&search_param=animes`;
         } else {
             let filterPath = "";
             if (filters && filters.length > 0) {
@@ -203,13 +227,13 @@ class DefaultExtension extends MProvider {
             }
             if (filterPath.length > 0) {
                 url = page === 1
-                    ? `https://witanime.you/${filterPath}`
-                    : `https://witanime.you/${filterPath}page/${page}/`;
+                    ? `${this.baseUrl}/${filterPath}`
+                    : `${this.baseUrl}/${filterPath}page/${page}/`;
             } else {
                 return await this.getPopular(page);
             }
         }
-        
+
         const res = await client.get(url, this.getHeaders(url));
         if (res.statusCode !== 200) {
             return {
@@ -217,7 +241,7 @@ class DefaultExtension extends MProvider {
                 hasNextPage: false
             };
         }
-        
+
         const doc = new Document(res.body);
         const cards = doc.select('div.anime-card-container');
         const list = [];
@@ -225,52 +249,60 @@ class DefaultExtension extends MProvider {
             const titleEl = card.selectFirst('div.anime-card-title h3 a');
             const overlayEl = card.selectFirst('div.anime-card-poster a.overlay');
             const imgEl = card.selectFirst('div.anime-card-poster img');
-            
+
             if (titleEl && imgEl) {
                 const name = titleEl.text.trim();
-                const link = titleEl.getHref || (overlayEl ? overlayEl.getHref : "");
-                const imageUrl = imgEl.getSrc || imgEl.attr('src') || "";
-                list.push({
-                    name: name,
-                    link: link,
-                    imageUrl: imageUrl
-                });
+                const rawLink = titleEl.getHref || (overlayEl ? overlayEl.getHref : "");
+                const link = this.ensureAbsoluteUrl(rawLink);
+                const imageUrl = this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "");
+                if (link) {
+                    list.push({
+                        name: name,
+                        link: link,
+                        imageUrl: imageUrl
+                    });
+                }
             }
         }
-        
+
         const nextEl = doc.selectFirst('a.next.page-numbers');
         const hasNextPage = nextEl !== null;
-        
+
         return {
             list: list,
             hasNextPage: hasNextPage
         };
     }
-    
+
     async getDetail(url) {
+        const targetUrl = this.ensureAbsoluteUrl(url);
+        if (!targetUrl) {
+            throw new Error("Empty detail URL returned by search");
+        }
+
         const client = new Client();
-        const res = await client.get(url, this.getHeaders(url));
+        const res = await client.get(targetUrl, this.getHeaders(targetUrl));
         if (res.statusCode !== 200) {
             throw new Error(`Failed to fetch detail: ${res.statusCode}`);
         }
-        
+
         const doc = new Document(res.body);
-        
+
         const titleEl = doc.selectFirst('h1.anime-details-title');
         const name = titleEl ? titleEl.text.trim() : "";
-        
+
         const imgEl = doc.selectFirst('img.thumbnail.img-responsive');
-        const imageUrl = imgEl ? (imgEl.getSrc || imgEl.attr('src') || "") : "";
-        
+        const imageUrl = imgEl ? this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "") : "";
+
         const descEl = doc.selectFirst('p.anime-story');
         const description = descEl ? descEl.text.trim() : "";
-        
+
         const genres = [];
         const genreElements = doc.select('a[href*="/anime-genre/"]');
         for (const element of genreElements) {
             genres.push(element.text.trim());
         }
-        
+
         let status = 5;
         const statusElement = doc.selectFirst('a[href*="/anime-status/"]');
         if (statusElement) {
@@ -281,7 +313,7 @@ class DefaultExtension extends MProvider {
                 status = 1;
             }
         }
-        
+
         const html = res.body;
         const match = html.match(/processedEpisodeData\s*=\s*'([^']+)'/);
         const chapters = [];
@@ -300,16 +332,16 @@ class DefaultExtension extends MProvider {
                     const ep = episodes[i];
                     chapters.push({
                         name: ep.type + " " + ep.number,
-                        url: ep.url,
+                        url: this.ensureAbsoluteUrl(ep.url),
                         thumbnailUrl: ep.screenshot
                     });
                 }
             }
         }
-        
+
         return {
             name: name,
-            link: url,
+            link: targetUrl,
             imageUrl: imageUrl,
             description: description,
             genre: genres,
@@ -317,29 +349,29 @@ class DefaultExtension extends MProvider {
             chapters: chapters
         };
     }
-    
+
     async customStreamWishExtractor(url, prefix) {
         const client = new Client();
         const headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://witanime.you/"
+            "Referer": `${this.baseUrl}/`
         };
         const res = await client.get(url, headers);
         if (res.statusCode !== 200) {
             return [];
         }
-        
+
         const html = res.body;
         const match = html.match(/eval\(function\(p,a,c,k,e,d\).*?return p\}\('(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\('\|'\)/s);
         if (!match) {
             return [];
         }
-        
+
         let p = match[1];
         const a = parseInt(match[2], 10);
         const c = parseInt(match[3], 10);
         const k = match[4].split('|');
-        
+
         function baseN(num, b) {
             const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
             if (num < b) {
@@ -347,7 +379,7 @@ class DefaultExtension extends MProvider {
             }
             return baseN(Math.floor(num / b), b) + chars[num % b];
         }
-        
+
         for (let i = c - 1; i >= 0; i--) {
             if (k[i]) {
                 const baseValue = baseN(i, a);
@@ -355,9 +387,7 @@ class DefaultExtension extends MProvider {
                 p = p.replace(regex, () => k[i]);
             }
         }
-        
-        // The packed "links" object can contain nested braces (e.g. nested setup),
-        // so match from "var links=" and balance braces instead of a naive .*? regex.
+
         const linksStart = p.indexOf("var links=");
         let linksObj = null;
         if (linksStart !== -1) {
@@ -383,51 +413,45 @@ class DefaultExtension extends MProvider {
             return [];
         }
 
-        // IMPORTANT: prefer the absolute CDN URLs (hls2/hls3) over hls4.
-        // hls4 is a relative "/stream/..." path served from the player host
-        // that currently returns FAKE anti-scrape segments (TikTok ad CDN URLs),
-        // which causes a black screen. hls2 (.m3u8/.ts) and hls3 (.txt/.woff2)
-        // are the real StreamWish CDN streams.
         let masterUrl = linksObj.hls2 || linksObj.hls3 || linksObj.hls4;
         if (!masterUrl) {
             return [];
         }
-        
+
         function getHost(u) {
             const m = u.match(/https?:\/\/([^\/\?#]+)/);
             return m ? m[1] : "";
         }
-        
+
         if (masterUrl.startsWith("/")) {
             masterUrl = "https://" + getHost(url) + masterUrl;
         }
-        
+
         const playerHost = getHost(url);
-        const masterHost = getHost(masterUrl);
         const playlistHeaders = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "Accept": "*/*",
             "Origin": "https://" + playerHost,
             "Referer": "https://" + playerHost + "/"
         };
-        
+
         const playlistRes = await client.get(masterUrl, playlistHeaders);
         if (playlistRes.statusCode !== 200) {
             return [];
         }
-        
+
         const masterPlaylist = playlistRes.body;
         const pathEndIndex = masterUrl.indexOf('?');
         let cleanUrl = pathEndIndex !== -1 ? masterUrl.substring(0, pathEndIndex) : masterUrl;
         let masterBase = cleanUrl.substring(0, cleanUrl.lastIndexOf('/')) + '/';
-        
+
         const separator = '#EXT-X-STREAM-INF:';
         const parts = masterPlaylist.split(separator);
         const videos = [];
         const onlyUaHeaders = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         };
-        
+
         for (let i = 1; i < parts.length; i++) {
             const part = parts[i];
             let resolution = "";
@@ -437,13 +461,13 @@ class DefaultExtension extends MProvider {
             } else {
                 resolution = "Video";
             }
-            
+
             const firstNewlineIndex = part.indexOf('\n');
             if (firstNewlineIndex !== -1) {
                 let afterNewline = part.substring(firstNewlineIndex + 1).trim();
                 const secondNewlineIndex = afterNewline.indexOf('\n');
                 let subPath = secondNewlineIndex !== -1 ? afterNewline.substring(0, secondNewlineIndex).trim() : afterNewline;
-                
+
                 if (subPath.length > 0) {
                     const videoUrl = subPath.startsWith("http") ? subPath : (masterBase + subPath);
                     videos.push({
@@ -455,7 +479,7 @@ class DefaultExtension extends MProvider {
                 }
             }
         }
-        
+
         return videos;
     }
 
@@ -463,25 +487,25 @@ class DefaultExtension extends MProvider {
         const client = new Client();
         const headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://witanime.you/"
+            "Referer": `${this.baseUrl}/`
         };
         const res = await client.get(url, headers);
         if (res.statusCode !== 200) {
             return [];
         }
-        
+
         const html = res.body;
         const videoIdMatch = url.match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([^?#&]+)/);
         if (!videoIdMatch) {
             return [];
         }
         const videoId = videoIdMatch[1];
-        
+
         const xtMatch = html.match(/_xt\s*=\s*"([^"]+)"/);
         if (!xtMatch) {
             return [];
         }
-        
+
         const nonce = xtMatch[1];
         const l = nonce.substring(0, 32);
         const s = nonce.substring(32);
@@ -493,25 +517,24 @@ class DefaultExtension extends MProvider {
             const idx = secretIdx - 31;
             result += s[i - idx];
         }
-        
+
         const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         let randomSeed = "";
         for (let i = 0; i < 8; i++) {
             randomSeed += chars.charAt(Math.floor(Math.random() * chars.length));
         }
-        
+
         const tVal = result.substring(0, 16);
         const xmlUrl = `https://videa.hu/player/xml?v=${videoId}&_s=${randomSeed}&_t=${tVal}`;
         const xmlRes = await client.get(xmlUrl, headers);
         if (xmlRes.statusCode !== 200) {
             return [];
         }
-        
+
         let xmlText = xmlRes.body;
         if (!xmlText.startsWith('<?xml')) {
             const key = result.substring(16) + randomSeed + (xmlRes.headers['x-videa-xs'] || '');
-            
-            // Decrypt with RC4
+
             function rc4Decrypt(cipherBytes, keyStr) {
                 let S = [];
                 for (let i = 0; i < 256; i++) {
@@ -538,29 +561,29 @@ class DefaultExtension extends MProvider {
                 }
                 return decrypted;
             }
-            
+
             const cipherBytes = this.base64ToBytes(xmlText);
             xmlText = rc4Decrypt(cipherBytes, key);
         }
-        
+
         const videos = [];
         const sourceUrlMatches = xmlText.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/g);
         if (sourceUrlMatches) {
             for (const match of sourceUrlMatches) {
                 const urlMatch = match.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/);
                 let videoUrl = urlMatch[1].trim();
-                
+
                 const nameMatch = match.match(/name="([^"]+)"/);
                 const expMatch = match.match(/exp="([^"]+)"/);
-                
+
                 if (videoUrl) {
                     if (videoUrl.startsWith('//')) {
                         videoUrl = 'https:' + videoUrl;
                     }
-                    
+
                     const name = nameMatch ? nameMatch[1] : 'Video';
                     const exp = expMatch ? expMatch[1] : '';
-                    
+
                     if (name && exp) {
                         const hashTag = `<hash_value_${name}>([^<]+)<\/hash_value_${name}>`;
                         const hashMatch = xmlText.match(new RegExp(hashTag));
@@ -569,7 +592,7 @@ class DefaultExtension extends MProvider {
                             videoUrl = videoUrl + (videoUrl.includes('?') ? '&' : '?') + `md5=${hashVal}&expires=${exp}`;
                         }
                     }
-                    
+
                     videos.push({
                         url: videoUrl,
                         quality: `${prefix} Videa - ${name}`,
@@ -581,10 +604,10 @@ class DefaultExtension extends MProvider {
                 }
             }
         }
-        
+
         return videos;
     }
-    
+
     async customMp4UploadExtractor(url, prefix) {
         const client = new Client();
         const headers = {
@@ -595,18 +618,17 @@ class DefaultExtension extends MProvider {
         if (res.statusCode !== 200 || res.body.includes("File was deleted") || res.body.includes("File Not Found")) {
             return [];
         }
-        
+
         let html = res.body;
         let script = "";
-        
-        // Try packed first
+
         const match = html.match(/eval\(function\(p,a,c,k,e,d\).*?return p\}\('(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\('\|'\)/s);
         if (match) {
             let p = match[1];
             const a = parseInt(match[2], 10);
             const c = parseInt(match[3], 10);
             const k = match[4].split('|');
-            
+
             function baseN(num, b) {
                 const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
                 if (num < b) {
@@ -614,7 +636,7 @@ class DefaultExtension extends MProvider {
                 }
                 return baseN(Math.floor(num / b), b) + chars[num % b];
             }
-            
+
             for (let i = c - 1; i >= 0; i--) {
                 if (k[i]) {
                     const baseValue = baseN(i, a);
@@ -624,7 +646,6 @@ class DefaultExtension extends MProvider {
             }
             script = p;
         } else {
-            // Search individual script tags for player.src
             const scriptRegex = /<script[^>]*>([\s\S]*?)<\/script>/gi;
             let m;
             while ((m = scriptRegex.exec(html)) !== null) {
@@ -635,25 +656,25 @@ class DefaultExtension extends MProvider {
                 }
             }
         }
-        
+
         if (!script) {
             return [];
         }
-        
+
         const srcMatch = script.match(/src\s*:\s*["']([^"']+)["']/);
         if (!srcMatch) {
             return [];
         }
         const videoUrl = srcMatch[1];
-        
+
         let resolution = "Unknown resolution";
         const resMatch = script.match(/\bHEIGHT=(\d+)/i);
         if (resMatch) {
             resolution = resMatch[1] + "p";
         }
-        
+
         const quality = `${prefix} Mp4Upload - ${resolution}`;
-        
+
         return [{
             url: videoUrl,
             quality: quality,
@@ -661,7 +682,7 @@ class DefaultExtension extends MProvider {
             headers: headers
         }];
     }
-    
+
     absoluteUrl(subPath, masterUrl) {
         if (subPath.startsWith("http")) return subPath;
         const pathEndIndex = masterUrl.indexOf('?');
@@ -675,39 +696,16 @@ class DefaultExtension extends MProvider {
         return masterBase + subPath;
     }
 
-    base64Encode(str) {
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-        let result = '';
-        let i = 0;
-        while (i < str.length) {
-            const byte1 = str.charCodeAt(i++);
-            const byte2 = i < str.length ? str.charCodeAt(i++) : NaN;
-            const byte3 = i < str.length ? str.charCodeAt(i++) : NaN;
-
-            const enc1 = byte1 >> 2;
-            const enc2 = ((byte1 & 3) << 4) | (isNaN(byte2) ? 0 : (byte2 >> 4));
-            const enc3 = isNaN(byte2) ? 64 : (((byte2 & 15) << 2) | (isNaN(byte3) ? 0 : (byte3 >> 6)));
-            const enc4 = isNaN(byte3) ? 64 : (byte3 & 63);
-
-            result += chars.charAt(enc1) + chars.charAt(enc2) +
-                      (enc3 === 64 ? '=' : chars.charAt(enc3)) +
-                      (enc4 === 64 ? '=' : chars.charAt(enc4));
-        }
-        return result;
-    }
-
     async customDailymotionExtractor(url, prefix) {
         const client = new Client();
-        
-        // Support /embed/video/ID, /video/ID, dai.ly/ID
+
         let videoIdMatch = url.match(/(?:dailymotion\.com\/(?:embed\/)?video\/|dai\.ly\/)([a-zA-Z0-9]+)/);
         if (!videoIdMatch) {
-            // Backup match for local relative URLs
             videoIdMatch = url.match(/(?:video|embed\/video)\/([a-zA-Z0-9]+)/);
         }
         if (!videoIdMatch) return [];
         const videoId = videoIdMatch[1];
-        
+
         const dmHeaders = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "Referer": "https://www.dailymotion.com/"
@@ -718,10 +716,6 @@ class DefaultExtension extends MProvider {
             return u.replace(/\\\//g, '/').replace(/\\\\/g, '');
         };
 
-        // The master HLS manifest URL contains all quality variants AND audio group
-        // declarations. Returning the master URL for each quality label means the
-        // player receives a complete, valid HLS manifest with audio for every entry.
-        // This is exactly what Dailymotion's own player does and ensures reliable playback.
         const buildQualityEntries = (masterUrl, qualities) => {
             const qualityMap = [
                 { label: "1080p", keys: ["1080"] },
@@ -743,7 +737,6 @@ class DefaultExtension extends MProvider {
                 }
                 if (!found) continue;
 
-                // Append unique fragment to prevent Mangayomi from deduplicating same-URL entries
                 videos.push({
                     url: masterUrl + `#q=${q.label.replace('p', '')}`,
                     quality: `${prefix} Dailymotion - ${q.label}`,
@@ -764,7 +757,6 @@ class DefaultExtension extends MProvider {
             return videos;
         };
 
-        // Use the Dailymotion metadata API (single request - fast)
         try {
             const metadataUrl = `https://www.dailymotion.com/player/metadata/video/${videoId}`;
             const metaRes = await client.get(metadataUrl, {
@@ -784,13 +776,12 @@ class DefaultExtension extends MProvider {
         } catch (e) {
             console.log(`Dailymotion metadata API error: ${e}`);
         }
-        
-        // Fallback: embed page scraping
+
         try {
             const embedUrl = `https://www.dailymotion.com/embed/video/${videoId}`;
             const res = await client.get(embedUrl, {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": "https://witanime.you/"
+                "Referer": `${this.baseUrl}/`
             });
             if (res.statusCode === 200) {
                 const m3u8Match = res.body.match(/"manifestUrl"\s*:\s*"([^"]+)"/);
@@ -814,7 +805,7 @@ class DefaultExtension extends MProvider {
         } catch (e) {
             console.log(`Dailymotion embed fallback error: ${e}`);
         }
-        
+
         return [];
     }
 
@@ -826,7 +817,7 @@ class DefaultExtension extends MProvider {
         };
         const res = await client.get(url, headers);
         if (res.statusCode !== 200) return [];
-        
+
         const html = res.body;
         let videoUrl = "";
         const doc = new Document(html);
@@ -838,7 +829,7 @@ class DefaultExtension extends MProvider {
             const m = html.match(/<source[^>]*src="([^"]+)"/i);
             if (m) videoUrl = m[1];
         }
-        
+
         if (!videoUrl) return [];
         return [{
             url: videoUrl,
@@ -857,11 +848,11 @@ class DefaultExtension extends MProvider {
         };
         const res = await client.get(url, headers);
         if (res.statusCode !== 200) return [];
-        
+
         const html = res.body;
         const scriptMatch = html.match(/<script[^>]*id="data-embed"[^>]*>([\s\S]*?)<\/script>/i);
         if (!scriptMatch) return [];
-        
+
         try {
             const data = JSON.parse(scriptMatch[1]);
             const videos = [];
@@ -890,7 +881,7 @@ class DefaultExtension extends MProvider {
         const codeMatch = url.match(/embed\/([a-zA-Z0-9]+)/);
         if (!codeMatch) return [];
         const code = codeMatch[1];
-        
+
         const client = new Client();
         const apiUrl = `https://dotplay.net/api.php?code=${code}`;
         const headers = {
@@ -898,10 +889,10 @@ class DefaultExtension extends MProvider {
             "Accept": "application/json",
             "Referer": `https://dotplay.net/embed/${code}`
         };
-        
+
         const res = await client.get(apiUrl, headers);
         if (res.statusCode !== 200) return [];
-        
+
         try {
             const data = JSON.parse(res.body);
             if (data.success && data.video_url) {
@@ -924,30 +915,30 @@ class DefaultExtension extends MProvider {
         }
         return [];
     }
-    
+
     async getVideoList(url) {
+        const targetUrl = this.ensureAbsoluteUrl(url);
+        if (!targetUrl) {
+            throw new Error("Empty episode URL");
+        }
+
         const client = new Client();
-        const res = await client.get(url, this.getHeaders(url));
+        const res = await client.get(targetUrl, this.getHeaders(targetUrl));
         if (res.statusCode !== 200) {
             throw new Error(`Failed to fetch episode page: ${res.statusCode}`);
         }
-        
+
         const html = res.body;
-        // The site rotates variable names (was _zG/_zH, now _zX/_zK).
-        // Try known names first, then fall back to extracting them
-        // from the _initializeResources function.
         let zgVal = null;
         let zhVal = null;
-        
-        // Try current names first
+
         let zgMatch = html.match(/_zX\s*=\s*["']([^"']+)["']/);
         let zhMatch = html.match(/_zK\s*=\s*["']([^"']+)["']/);
         if (zgMatch && zhMatch) {
             zgVal = zgMatch[1];
             zhVal = zhMatch[1];
         }
-        
-        // Fallback: try old names
+
         if (!zgVal || !zhVal) {
             zgMatch = html.match(/_zG\s*=\s*["']([^"']+)["']/);
             zhMatch = html.match(/_zH\s*=\s*["']([^"']+)["']/);
@@ -956,8 +947,7 @@ class DefaultExtension extends MProvider {
                 zhVal = zhMatch[1];
             }
         }
-        
-        // Last fallback: detect variable names from the init function
+
         if (!zgVal || !zhVal) {
             const resVarMatch = html.match(/resourceRegistry\s*=\s*JSON\.parse\(atob\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\)/);
             const cfgVarMatch = html.match(/configRegistry\s*=\s*JSON\.parse\(atob\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\)/);
@@ -974,24 +964,20 @@ class DefaultExtension extends MProvider {
                 }
             }
         }
-        
+
         if (!zgVal || !zhVal) {
             return [];
         }
-        
+
         const resourceRegistry = JSON.parse(this.base64Decode(zgVal));
         const configRegistry = JSON.parse(this.base64Decode(zhVal));
-        
+
         const doc = new Document(html);
         const serverElements = doc.select('a.server-link');
         const videos = [];
         const apiKey = "23a97133-caf3-4eb4-9466-93d0a4ff8198";
         const wishDomains = ["streamwish", "hgcloud.to", "hgplaycdn.com", "hglamioz.com", "niramirus.com", "playnixes.com", "medixiru.com", "hanerix.com", "audinifer.com", "vibuxer.com", "masukestin.com", "lulustream", "lulu"];
-        
-        // Run each server's extraction concurrently so a slow/dead host
-        // (e.g. geoblocked videa.hu DNS hanging ~11s) cannot stall the whole
-        // isolate and trigger an "isolate response timeout". Total wall time
-        // becomes the slowest single server instead of the sum of all of them.
+
         const extractFromServer = async (decoded, serverName) => {
             const results = [];
             try {
@@ -1032,7 +1018,7 @@ class DefaultExtension extends MProvider {
                 } else if (decoded.startsWith("https://yonaplay.net/embed.php?id=")) {
                     const yonaHeaders = {
                         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                        "Referer": "https://witanime.you/"
+                        "Referer": `${this.baseUrl}/`
                     };
                     const yonaRes = await client.get(decoded, yonaHeaders);
                     if (yonaRes.statusCode === 200) {
@@ -1131,26 +1117,22 @@ class DefaultExtension extends MProvider {
                 decoded += "&apiKey=" + apiKey;
             }
 
-            // Cap each server at 15s so a hanging/dead host (e.g. geoblocked
-            // videa.hu) can never block the whole isolate. Loser servers simply
-            // contribute nothing while the rest resolve.
             const timeoutGuard = new Promise((resolve) => {
                 setTimeout(() => { console.log(`Server ${serverName} timed out`); resolve([]); }, 15000);
             });
             serverPromises.push(Promise.race([extractFromServer(decoded, serverName), timeoutGuard]));
         }
 
-        // Parse download qualities for Mp4Upload
         try {
             const mrMatch = html.match(/_m\s*=\s*\{"r"\s*:\s*"([^"]+)"\}/);
             const tlMatch = html.match(/_t\s*=\s*\{"l"\s*:\s*"([^"]+)"\}/);
             const sMatch = html.match(/_s\s*=\s*(\[[^\]]+\]);/);
-            
+
             if (mrMatch && tlMatch && sMatch) {
                 const secret = this.base64Decode(mrMatch[1]);
                 const count = parseInt(tlMatch[1], 10);
                 const sList = JSON.parse(sMatch[1]);
-                
+
                 const pVars = {};
                 for (let i = 0; i < count; i++) {
                     const pMatch = html.match(new RegExp(`_p${i}\\s*=\\s*(\\[[^\\]]*\\]);`));
@@ -1158,7 +1140,7 @@ class DefaultExtension extends MProvider {
                         pVars[i] = JSON.parse(pMatch[1]);
                     }
                 }
-                
+
                 const decryptWitUrl = (rawHex, secretKey) => {
                     let out = "";
                     const bytes = [];
@@ -1255,7 +1237,6 @@ class DefaultExtension extends MProvider {
             const prefQualityLow = preferredQuality.toLowerCase();
             const prefServerLow = preferredServer.toLowerCase();
 
-            // 1. Check preferred quality match
             if (prefQualityLow !== "auto") {
                 if (qLower.includes(prefQualityLow)) {
                     score += 10000;
@@ -1266,14 +1247,12 @@ class DefaultExtension extends MProvider {
                 }
             }
 
-            // 2. Check preferred server match
             if (prefServerLow !== "any" && prefServerLow !== "any server") {
                 if (qLower.includes(prefServerLow)) {
                     score += 5000;
                 }
             }
 
-            // 3. Quality rank bonus (to prefer higher qualities)
             score += getQualityRank(qualityStr);
             return score;
         };
@@ -1282,7 +1261,7 @@ class DefaultExtension extends MProvider {
 
         return videos;
     }
-    
+
     getFilterList() {
         return [
             {
