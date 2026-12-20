@@ -3,26 +3,26 @@ const mangayomiSources = [{
     "lang": "ar",
     "baseUrl": "https://witanime.site",
     "apiUrl": "",
-    "iconUrl": "https://witanime.site/wp-content/uploads/2023/08/cropped-Logo-WITU-192x192.png",
+    "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.23",
+    "version": "0.0.25",
     "pkgPath": "",
-    "notes": "Update domain to witanime.site and normalize relative URLs",
+    "notes": "Rewrite for new witanime.site Laravel/Livewire structure and token gate",
     "preferences": [
         {
             "key": "pref_quality",
             "name": "Preferred Quality",
             "type": "List",
-            "list": ["1080p", "720p", "480p", "360p", "Auto"],
-            "value": "1080p"
+            "list": ["4K", "FHD", "HD", "SD", "Auto"],
+            "value": "FHD"
         },
         {
             "key": "pref_server",
             "name": "Preferred Server",
             "type": "List",
-            "list": ["Dailymotion", "StreamWish", "Mp4Upload", "Mp4Upload (Download)", "Yonaplay", "Videa", "Videas", "DotPlay", "Any Server"],
-            "value": "Mp4Upload"
+            "list": ["Any Server", "Videa", "Yonaplay", "Hgcloud", "StreamWish", "Mp4Upload", "Dailymotion", "Mediafire", "Dood"],
+            "value": "Any Server"
         }
     ]
 }];
@@ -33,11 +33,33 @@ class DefaultExtension extends MProvider {
         return raw.replace(/\/+$/, "");
     }
 
-    // Prevents RhttpUnknownException when cards or episodes return relative paths
+    get ua() {
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    }
+
+    getHeaders(url) {
+        return {
+            "User-Agent": this.ua,
+            "Referer": `${this.baseUrl}/`
+        };
+    }
+
+    get supportsLatest() {
+        return true;
+    }
+
     ensureAbsoluteUrl(url) {
         if (!url) return "";
         const trimmed = String(url).trim();
-        if (!trimmed) return "";
+        if (
+            !trimmed ||
+            trimmed === "null" ||
+            trimmed === "undefined" ||
+            trimmed === "#" ||
+            trimmed.startsWith("javascript:")
+        ) {
+            return "";
+        }
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             return trimmed;
         }
@@ -47,26 +69,45 @@ class DefaultExtension extends MProvider {
         return this.baseUrl + (trimmed.startsWith("/") ? trimmed : "/" + trimmed);
     }
 
-    getHeaders(url) {
-        return {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": `${this.baseUrl}/`
-        };
+    getHost(url) {
+        const m = String(url || "").match(/^https?:\/\/([^\/\?#]+)/i);
+        return m ? m[1].toLowerCase() : "";
     }
 
-    get supportsLatest() {
-        return true;
+    extractCookies(headers, cookieMap) {
+        if (!headers) return;
+        const raw = headers["set-cookie"] || headers["Set-Cookie"];
+        if (!raw) return;
+        const entries = Array.isArray(raw) ? raw : String(raw).split(/,(?=\s*[A-Za-z0-9_\-]+=)/);
+        for (let i = 0; i < entries.length; i++) {
+            const pair = String(entries[i]).split(";")[0].trim();
+            const eq = pair.indexOf("=");
+            if (eq > 0) {
+                const key = pair.substring(0, eq).trim();
+                const val = pair.substring(eq + 1).trim();
+                cookieMap[key] = val;
+            }
+        }
+    }
+
+    buildCookieHeader(cookieMap) {
+        const parts = [];
+        for (const key in cookieMap) {
+            if (Object.prototype.hasOwnProperty.call(cookieMap, key)) {
+                parts.push(`${key}=${cookieMap[key]}`);
+            }
+        }
+        return parts.join("; ");
     }
 
     base64Decode(str) {
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-        let raw = str.replace(/=+$/, '');
-        let decoded = '';
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const raw = String(str || "").replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+        let decoded = "";
         let buffer = 0;
         let bits = 0;
         for (let i = 0; i < raw.length; i++) {
-            const char = raw[i];
-            const val = chars.indexOf(char);
+            const val = chars.indexOf(raw[i]);
             if (val === -1) continue;
             buffer = (buffer << 6) | val;
             bits += 6;
@@ -78,36 +119,14 @@ class DefaultExtension extends MProvider {
         return decoded;
     }
 
-    base64Encode(str) {
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-        let encoded = '';
-        let i = 0;
-        while (i < str.length) {
-            const byte1 = str.charCodeAt(i++);
-            const byte2 = i < str.length ? str.charCodeAt(i++) : NaN;
-            const byte3 = i < str.length ? str.charCodeAt(i++) : NaN;
-
-            const enc1 = byte1 >> 2;
-            const enc2 = ((byte1 & 3) << 4) | (isNaN(byte2) ? 0 : (byte2 >> 4));
-            const enc3 = isNaN(byte2) ? 64 : (((byte2 & 15) << 2) | (isNaN(byte3) ? 0 : (byte3 >> 6)));
-            const enc4 = isNaN(byte3) ? 64 : (byte3 & 63);
-
-            encoded += chars.charAt(enc1) + chars.charAt(enc2) +
-                       (enc3 === 64 ? '=' : chars.charAt(enc3)) +
-                       (enc4 === 64 ? '=' : chars.charAt(enc4));
-        }
-        return encoded;
-    }
-
     base64ToBytes(str) {
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-        let raw = str.replace(/=+$/, '');
-        let bytes = [];
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const raw = String(str || "").replace(/=+$/, "");
+        const bytes = [];
         let buffer = 0;
         let bits = 0;
         for (let i = 0; i < raw.length; i++) {
-            const char = raw[i];
-            const val = chars.indexOf(char);
+            const val = chars.indexOf(raw[i]);
             if (val === -1) continue;
             buffer = (buffer << 6) | val;
             bits += 6;
@@ -119,271 +138,613 @@ class DefaultExtension extends MProvider {
         return bytes;
     }
 
-    async getPopular(page) {
-        const client = new Client();
-        const url = page === 1
-            ? `${this.baseUrl}/%D9%82%D8%A7%D8%A6%D9%85%D8%A9-%D8%A7%D9%84%D8%A7%D9%86%D9%85%D9%8a/`
-            : `${this.baseUrl}/%D9%82%D8%A7%D8%A6%D9%85%D8%A9-%D8%A7%D9%84%D8%A7%D9%86%D9%85%D9%8a/page/${page}/`;
-
-        const res = await client.get(url, this.getHeaders(url));
-        if (res.statusCode !== 200) {
-            throw new Error(`Failed to fetch popular list: ${res.statusCode}`);
-        }
-
-        const doc = new Document(res.body);
-        const cards = doc.select('div.anime-card-container');
+    parseCards(doc) {
+        const cards = doc.select("div[data-preview-card] > a[href]");
         const list = [];
         for (const card of cards) {
-            const titleEl = card.selectFirst('div.anime-card-title h3 a');
-            const overlayEl = card.selectFirst('div.anime-card-poster a.overlay');
-            const imgEl = card.selectFirst('div.anime-card-poster img');
+            const titleEl = card.selectFirst("h3");
+            const imgEl = card.selectFirst("img");
+            const rawLink = card.getHref || card.attr("href") || "";
+            const link = this.ensureAbsoluteUrl(rawLink);
+            const name = titleEl ? titleEl.text.trim() : "";
+            const imageUrl = imgEl ? this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr("src") || "") : "";
+            if (name && link) {
+                list.push({ name, link, imageUrl });
+            }
+        }
+        return list;
+    }
 
-            if (titleEl && imgEl) {
-                const name = titleEl.text.trim();
-                const rawLink = titleEl.getHref || (overlayEl ? overlayEl.getHref : "");
-                const link = this.ensureAbsoluteUrl(rawLink);
-                const imageUrl = this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "");
-                if (link) {
-                    list.push({
-                        name: name,
-                        link: link,
-                        imageUrl: imageUrl
-                    });
+    hasNextBrowsePage(doc, html) {
+        if (doc.selectFirst('a[rel="next"]') !== null) return true;
+        return /wire:click=["']nextPage["'](?![^>]*disabled)/i.test(html || "");
+    }
+
+    // ============================== Popular / Browse ===============================
+    async getPopular(page) {
+        return await this.browse(page, []);
+    }
+
+    async browse(page, filters) {
+        let listing = "browse";
+        const queryParts = [];
+
+        if (filters && filters.length > 0) {
+            for (const filter of filters) {
+                if (!filter || filter.state <= 0 || !filter.values || !filter.values[filter.state]) continue;
+                const val = filter.values[filter.state].value;
+                if (!val) continue;
+                if (filter.type === "listing" && val === "movies") {
+                    listing = "movies";
+                } else if (filter.type && filter.type !== "listing") {
+                    queryParts.push(`${encodeURIComponent(filter.type)}=${encodeURIComponent(val)}`);
                 }
             }
         }
 
-        const nextEl = doc.selectFirst('a.next.page-numbers');
-        const hasNextPage = nextEl !== null;
+        let url = `${this.baseUrl}/${listing}/page/${page}`;
+        if (queryParts.length > 0) {
+            url += "?" + queryParts.join("&");
+        }
 
+        const client = new Client();
+        const res = await client.get(url, this.getHeaders(url));
+        if (res.statusCode !== 200) {
+            throw new Error(`Browse HTTP ${res.statusCode} at ${url}`);
+        }
+
+        const doc = new Document(res.body);
         return {
-            list: list,
-            hasNextPage: hasNextPage
+            list: this.parseCards(doc),
+            hasNextPage: this.hasNextBrowsePage(doc, res.body)
         };
     }
 
+    // =============================== Latest ===============================
     async getLatestUpdates(page) {
         const client = new Client();
-        const url = page === 1
-            ? `${this.baseUrl}/episode/`
-            : `${this.baseUrl}/episode/page/${page}/`;
-
-        const res = await client.get(url, this.getHeaders(url));
+        const url = `${this.baseUrl}/new-episodes?page=${page}`;
+        const res = await client.get(url, {
+            "User-Agent": this.ua,
+            "Referer": `${this.baseUrl}/`,
+            "Accept": "application/json"
+        });
         if (res.statusCode !== 200) {
-            throw new Error(`Failed to fetch latest list: ${res.statusCode}`);
+            throw new Error(`Latest HTTP ${res.statusCode} at ${url}`);
         }
 
-        const doc = new Document(res.body);
-        const cards = doc.select('div.anime-card-container');
+        const data = JSON.parse(res.body);
+        const doc = new Document(data.html || "");
+        const elements = doc.select('a[href*="/watch/"]');
         const list = [];
-        for (const card of cards) {
-            const titleEl = card.selectFirst('div.anime-card-details div.anime-card-title h3 a');
-            const imgEl = card.selectFirst('div.anime-card-poster img');
-            const epEl = card.selectFirst('div.episodes-card-title h3 a');
+        const seen = {};
 
-            if (titleEl && imgEl) {
-                let name = titleEl.text.trim();
-                if (epEl) {
-                    name = name + " - " + epEl.text.trim();
-                }
-                const link = this.ensureAbsoluteUrl(titleEl.getHref || "");
-                const imageUrl = this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "");
-                if (link) {
-                    list.push({
-                        name: name,
-                        link: link,
-                        imageUrl: imageUrl
-                    });
-                }
+        for (const el of elements) {
+            const rawHref = el.getHref || el.attr("href") || "";
+            const absHref = this.ensureAbsoluteUrl(rawHref);
+            const pathMatch = absHref.match(/\/watch\/([^\/\?#]+)(?:\/([^\/\?#]+))?/);
+            if (!pathMatch) continue;
+
+            const link = pathMatch[1] === "movie" && pathMatch[2]
+                ? `${this.baseUrl}/movie/${pathMatch[2]}`
+                : `${this.baseUrl}/anime/${pathMatch[1]}`;
+
+            if (seen[link]) continue;
+            seen[link] = true;
+
+            const titleEl = el.selectFirst("h3");
+            const imgEl = el.selectFirst("img");
+            const name = titleEl ? titleEl.text.trim() : "";
+            const imageUrl = imgEl ? this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr("src") || "") : "";
+            if (name && link) {
+                list.push({ name, link, imageUrl });
             }
         }
 
-        const nextEl = doc.selectFirst('a.next.page-numbers');
-        const hasNextPage = nextEl !== null;
-
         return {
-            list: list,
-            hasNextPage: hasNextPage
+            list,
+            hasNextPage: Boolean(data.hasOlder)
         };
     }
 
+    // =============================== Search ===============================
     async search(query, page, filters) {
-        const client = new Client();
-        let url = "";
-
-        if (query && query.trim().length > 0) {
-            url = page === 1
-                ? `${this.baseUrl}/?s=${encodeURIComponent(query)}&search_param=animes`
-                : `${this.baseUrl}/page/${page}/?s=${encodeURIComponent(query)}&search_param=animes`;
-        } else {
-            let filterPath = "";
-            if (filters && filters.length > 0) {
-                for (const filter of filters) {
-                    if (filter.state > 0 && filter.values && filter.values[filter.state]) {
-                        filterPath = filter.values[filter.state].value;
-                        break;
-                    }
-                }
-            }
-            if (filterPath.length > 0) {
-                url = page === 1
-                    ? `${this.baseUrl}/${filterPath}`
-                    : `${this.baseUrl}/${filterPath}page/${page}/`;
-            } else {
-                return await this.getPopular(page);
-            }
+        const q = String(query || "").trim();
+        if (!q) {
+            return await this.browse(page, filters);
         }
 
+        const client = new Client();
+        const url = `${this.baseUrl}/search?q=${encodeURIComponent(q)}`;
         const res = await client.get(url, this.getHeaders(url));
         if (res.statusCode !== 200) {
-            return {
-                list: [],
-                hasNextPage: false
-            };
+            throw new Error(`Search HTTP ${res.statusCode} at ${url}`);
         }
 
         const doc = new Document(res.body);
-        const cards = doc.select('div.anime-card-container');
-        const list = [];
-        for (const card of cards) {
-            const titleEl = card.selectFirst('div.anime-card-title h3 a');
-            const overlayEl = card.selectFirst('div.anime-card-poster a.overlay');
-            const imgEl = card.selectFirst('div.anime-card-poster img');
-
-            if (titleEl && imgEl) {
-                const name = titleEl.text.trim();
-                const rawLink = titleEl.getHref || (overlayEl ? overlayEl.getHref : "");
-                const link = this.ensureAbsoluteUrl(rawLink);
-                const imageUrl = this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "");
-                if (link) {
-                    list.push({
-                        name: name,
-                        link: link,
-                        imageUrl: imageUrl
-                    });
-                }
-            }
-        }
-
-        const nextEl = doc.selectFirst('a.next.page-numbers');
-        const hasNextPage = nextEl !== null;
-
         return {
-            list: list,
-            hasNextPage: hasNextPage
+            list: this.parseCards(doc),
+            hasNextPage: false
         };
     }
 
+    // =========================== Anime Details & Episodes ============================
     async getDetail(url) {
         const targetUrl = this.ensureAbsoluteUrl(url);
         if (!targetUrl) {
-            throw new Error("Empty detail URL returned by search");
+            throw new Error(`Invalid detail URL: "${url}"`);
         }
 
         const client = new Client();
         const res = await client.get(targetUrl, this.getHeaders(targetUrl));
         if (res.statusCode !== 200) {
-            throw new Error(`Failed to fetch detail: ${res.statusCode}`);
-        }
-
-        const doc = new Document(res.body);
-
-        const titleEl = doc.selectFirst('h1.anime-details-title');
-        const name = titleEl ? titleEl.text.trim() : "";
-
-        const imgEl = doc.selectFirst('img.thumbnail.img-responsive');
-        const imageUrl = imgEl ? this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr('src') || "") : "";
-
-        const descEl = doc.selectFirst('p.anime-story');
-        const description = descEl ? descEl.text.trim() : "";
-
-        const genres = [];
-        const genreElements = doc.select('a[href*="/anime-genre/"]');
-        for (const element of genreElements) {
-            genres.push(element.text.trim());
-        }
-
-        let status = 5;
-        const statusElement = doc.selectFirst('a[href*="/anime-status/"]');
-        if (statusElement) {
-            const statusText = statusElement.text.trim();
-            if (statusText.includes("يعرض الان")) {
-                status = 0;
-            } else if (statusText.includes("مكتمل")) {
-                status = 1;
-            }
+            throw new Error(`Detail HTTP ${res.statusCode} at ${targetUrl}`);
         }
 
         const html = res.body;
-        const match = html.match(/processedEpisodeData\s*=\s*'([^']+)'/);
-        const chapters = [];
-        if (match) {
-            const processedEpisodeData = match[1];
-            const parts = processedEpisodeData.split('.');
-            if (parts.length === 2) {
-                const key = this.base64Decode(parts[1]);
-                const encryptedBytes = this.base64ToBytes(parts[0]);
-                let decryptedStr = "";
-                for (let i = 0; i < encryptedBytes.length; i++) {
-                    decryptedStr += String.fromCharCode(encryptedBytes[i] ^ key.charCodeAt(i % key.length));
+        const doc = new Document(html);
+        const isMovie = targetUrl.includes("/movie/");
+
+        const titleEl = doc.selectFirst("h1");
+        let name = titleEl ? titleEl.text.trim() : "";
+
+        const posterEl = doc.selectFirst('img[src*="/posters/"]');
+        const ogImgEl = doc.selectFirst('meta[property="og:image"]');
+        let imageUrl = posterEl
+            ? this.ensureAbsoluteUrl(posterEl.getSrc || posterEl.attr("src") || "")
+            : (ogImgEl ? this.ensureAbsoluteUrl(ogImgEl.attr("content") || "") : "");
+
+        const descEl = doc.selectFirst("p.leading-relaxed");
+        let description = descEl ? descEl.text.trim() : "";
+
+        const genres = [];
+        const genreEls = doc.select("span.rounded-full");
+        for (const el of genreEls) {
+            const g = el.text.trim();
+            // Skip episode count pills like "220 حلقة"
+            if (g && !/\d+\s*حلقة/.test(g) && genres.indexOf(g) === -1) {
+                genres.push(g);
+            }
+        }
+
+        // Fallback to JSON-LD metadata if any field was missed
+        const ldMatches = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+        for (const block of ldMatches) {
+            const inner = block.replace(/<script[^>]*>/i, "").replace(/<\/script>/i, "").trim();
+            try {
+                const ld = JSON.parse(inner);
+                if (ld["@type"] === "TVSeries" || ld["@type"] === "Movie") {
+                    if (!name && ld.name) name = ld.name;
+                    if (!description && ld.description) description = ld.description;
+                    if (!imageUrl && ld.image) imageUrl = this.ensureAbsoluteUrl(ld.image);
+                    if (genres.length === 0 && Array.isArray(ld.genre)) {
+                        for (const g of ld.genre) genres.push(String(g));
+                    }
                 }
-                const episodes = JSON.parse(decryptedStr);
-                for (let i = 0; i < episodes.length; i++) {
-                    const ep = episodes[i];
-                    chapters.push({
-                        name: ep.type + " " + ep.number,
-                        url: this.ensureAbsoluteUrl(ep.url),
-                        thumbnailUrl: ep.screenshot
-                    });
+            } catch (e) {}
+        }
+
+        let status = 5;
+        if (isMovie) {
+            status = 1;
+        } else {
+            const statusBadges = doc.select("span.bg-neutral-800");
+            for (const badge of statusBadges) {
+                const text = badge.text.trim();
+                if (text.includes("مستمر") || text.includes("يعرض")) {
+                    status = 0;
+                    break;
+                }
+                if (text.includes("مكتمل")) {
+                    status = 1;
+                    break;
                 }
             }
         }
 
+        const chapters = [];
+        const episodeListEl = doc.selectFirst("div[data-episode-list]");
+        if (episodeListEl) {
+            const epLinks = episodeListEl.select('a[href*="/watch/"]');
+            const seenEp = {};
+            for (const el of epLinks) {
+                const epUrl = this.ensureAbsoluteUrl(el.getHref || el.attr("href") || "");
+                if (!epUrl || seenEp[epUrl]) continue;
+                seenEp[epUrl] = true;
+
+                const numMatch = epUrl.match(/\/([^\/\?#]+)$/);
+                const num = numMatch ? numMatch[1] : "";
+                const isFiller = el.text.includes("فيلر");
+                chapters.push({
+                    name: isFiller ? `الحلقة ${num} (فيلر)` : `الحلقة ${num}`,
+                    url: epUrl
+                });
+            }
+        }
+
+        if (chapters.length === 0) {
+            const movieEl = doc.selectFirst('a[href*="/watch/movie/"]');
+            if (movieEl) {
+                const movieUrl = this.ensureAbsoluteUrl(movieEl.getHref || movieEl.attr("href") || "");
+                if (movieUrl) {
+                    chapters.push({ name: "فيلم", url: movieUrl });
+                }
+            }
+        }
+
+        chapters.reverse();
+
         return {
-            name: name,
+            name,
             link: targetUrl,
-            imageUrl: imageUrl,
-            description: description,
+            imageUrl,
+            description,
             genre: genres,
-            status: status,
-            chapters: chapters
+            status,
+            chapters
         };
+    }
+
+    // ============================ Video Links =============================
+    async getVideoList(url) {
+        const watchUrl = this.ensureAbsoluteUrl(url);
+        if (!watchUrl) {
+            throw new Error(`Invalid episode URL: "${url}"`);
+        }
+
+        const client = new Client();
+        const cookieMap = {};
+
+        const watchRes = await client.get(watchUrl, this.getHeaders(watchUrl));
+        if (watchRes.statusCode !== 200) {
+            throw new Error(`Episode page HTTP ${watchRes.statusCode} at ${watchUrl}`);
+        }
+        this.extractCookies(watchRes.headers, cookieMap);
+
+        const html = watchRes.body;
+        const doc = new Document(html);
+        const csrfEl = doc.selectFirst('meta[name="csrf-token"]');
+        const csrfToken = csrfEl ? csrfEl.attr("content") : "";
+        if (!csrfToken) {
+            throw new Error("Missing CSRF token on episode page");
+        }
+
+        const sourcesMatch = html.match(/sourcesUrl:\s*'([^']+)'/);
+        const fallbackPath = watchUrl.replace(this.baseUrl, "").replace(/\/+$/, "") + "/sources";
+        const sourcesPath = sourcesMatch ? sourcesMatch[1].replace(/\\\//g, "/") : fallbackPath;
+        const sourcesUrl = this.ensureAbsoluteUrl(sourcesPath);
+
+        const makeAjaxHeaders = () => {
+            const hdrs = {
+                "User-Agent": this.ua,
+                "Accept": "application/json",
+                "Referer": watchUrl,
+                "Origin": this.baseUrl,
+                "X-CSRF-TOKEN": csrfToken,
+                "X-Requested-With": "XMLHttpRequest"
+            };
+            const ck = this.buildCookieHeader(cookieMap);
+            if (ck) hdrs["Cookie"] = ck;
+            return hdrs;
+        };
+
+        const sourcesRes = await client.post(sourcesUrl, makeAjaxHeaders(), "");
+        if (sourcesRes.statusCode !== 200) {
+            throw new Error(`Sources API HTTP ${sourcesRes.statusCode} at ${sourcesUrl}`);
+        }
+        this.extractCookies(sourcesRes.headers, cookieMap);
+
+        const sourcesData = JSON.parse(sourcesRes.body);
+        let preferredQuality = "FHD";
+        let preferredServer = "Any Server";
+        try {
+            const preferences = new SharedPreferences();
+            preferredQuality = preferences.get("pref_quality") || "FHD";
+            preferredServer = preferences.get("pref_server") || "Any Server";
+        } catch (e) {}
+
+        const qualityRankMap = { "4K": 2160, "FHD": 1080, "HD": 720, "SD": 480 };
+        const tokenRegex = /^[a-f0-9]{64}$/;
+        const candidates = [];
+
+        const collectGroup = (groupObj, isDownload) => {
+            if (!groupObj || typeof groupObj !== "object") return;
+            for (const quality in groupObj) {
+                if (!Object.prototype.hasOwnProperty.call(groupObj, quality)) continue;
+                const list = groupObj[quality];
+                if (!Array.isArray(list)) continue;
+                for (const src of list) {
+                    if (!src || !src.token || !tokenRegex.test(src.token)) continue;
+                    const rawLabel = String(src.label || "Server");
+                    const capLabel = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
+                    let display = (isDownload ? "تحميل: " : "") + capLabel;
+                    if (src.version === "dub") display += " (مدبلج)";
+                    if (src.lang && src.lang !== "jp") display += ` [${String(src.lang).toUpperCase()}]`;
+
+                    let priority = qualityRankMap[quality] || 0;
+                    if (preferredQuality !== "Auto" && quality.toUpperCase() === preferredQuality.toUpperCase()) {
+                        priority += 10000;
+                    }
+                    if (preferredServer !== "Any Server" && display.toLowerCase().includes(preferredServer.toLowerCase())) {
+                        priority += 5000;
+                    }
+                    if (!isDownload) priority += 1000;
+
+                    candidates.push({
+                        token: src.token,
+                        download: isDownload,
+                        quality,
+                        label: `${display} - ${quality}`,
+                        priority
+                    });
+                }
+            }
+        };
+
+        collectGroup(sourcesData.streams, false);
+        collectGroup(sourcesData.files, true);
+
+        // Sort and cap to top 8 candidates to stay under witanime.site's rate limit
+        candidates.sort((a, b) => b.priority - a.priority);
+        const selected = candidates.slice(0, 8);
+
+        // Unlock tokens and resolve gate targets sequentially to respect site rate limits
+        const resolvedTargets = [];
+        for (const item of selected) {
+            try {
+                const kind = item.download ? "download" : "stream";
+                const unlockUrl = `${this.baseUrl}/watch/${kind}-source/${item.token}`;
+                const unlockRes = await client.post(unlockUrl, makeAjaxHeaders(), "");
+                this.extractCookies(unlockRes.headers, cookieMap);
+
+                const gateUrl = `${this.baseUrl}/watch/${kind}-gate/${item.token}`;
+                // Gate refuses requests with a Referer header
+                const gateHeaders = {
+                    "User-Agent": this.ua,
+                    "Sec-Fetch-Dest": item.download ? "document" : "iframe",
+                    "Sec-Fetch-Mode": "navigate",
+                    "Sec-Fetch-Site": "same-origin"
+                };
+                const ck = this.buildCookieHeader(cookieMap);
+                if (ck) gateHeaders["Cookie"] = ck;
+
+                const gateRes = await client.get(gateUrl, gateHeaders);
+                let hosterUrl =
+                    (gateRes.headers && (gateRes.headers["location"] || gateRes.headers["Location"])) || "";
+
+                if (!hosterUrl && gateRes.url && !gateRes.url.includes("/watch/")) {
+                    hosterUrl = gateRes.url;
+                }
+
+                if (!hosterUrl && gateRes.body) {
+                    const gateDoc = new Document(gateRes.body);
+                    const el = gateDoc.selectFirst("iframe[src], video[src], source[src]");
+                    if (el) {
+                        hosterUrl = this.ensureAbsoluteUrl(el.attr("src") || el.getSrc || "");
+                    }
+                }
+
+                if (hosterUrl) {
+                    hosterUrl = this.ensureAbsoluteUrl(hosterUrl);
+                    resolvedTargets.push({ hosterUrl, title: item.label });
+                }
+            } catch (e) {
+                console.log(`Gate resolve error for ${item.label}: ${e}`);
+            }
+        }
+
+        // Extract playable streams from external hosters concurrently with per-host timeout
+        const extractPromises = resolvedTargets.map((target) => {
+            const timeoutGuard = new Promise((resolve) => {
+                setTimeout(() => resolve([]), 12000);
+            });
+            return Promise.race([
+                this.extractFromHoster(target.hosterUrl, target.title),
+                timeoutGuard
+            ]);
+        });
+
+        const nestedResults = await Promise.all(extractPromises);
+        const videos = [];
+        const seenUrl = {};
+        for (const group of nestedResults) {
+            if (!Array.isArray(group)) continue;
+            for (const v of group) {
+                if (!v || !v.url || seenUrl[v.url]) continue;
+                seenUrl[v.url] = true;
+                videos.push(v);
+            }
+        }
+
+        const getQualityRank = (qStr) => {
+            const q = String(qStr || "").toLowerCase();
+            if (q.includes("2160") || q.includes("4k")) return 2160;
+            if (q.includes("1080") || q.includes("fhd")) return 1080;
+            if (q.includes("720") || q.includes("hd")) return 720;
+            if (q.includes("480") || q.includes("sd")) return 480;
+            if (q.includes("360")) return 360;
+            return 0;
+        };
+
+        const scoreVideo = (video) => {
+            let score = getQualityRank(video.quality);
+            const qLow = String(video.quality || "").toLowerCase();
+            const prefQ = preferredQuality.toLowerCase();
+            const prefS = preferredServer.toLowerCase();
+            if (prefQ !== "auto" && qLow.includes(prefQ)) score += 10000;
+            if (prefS !== "any server" && prefS !== "any" && qLow.includes(prefS)) score += 5000;
+            return score;
+        };
+
+        videos.sort((a, b) => scoreVideo(b) - scoreVideo(a));
+        return videos;
+    }
+
+    // ============================ Hoster Extractors =============================
+    async extractFromHoster(url, prefix) {
+        const host = this.getHost(url);
+        const wishDomains = [
+            "streamwish", "hgcloud.to", "hgplaycdn.com", "hglamioz.com",
+            "niramirus.com", "playnixes.com", "medixiru.com", "hanerix.com",
+            "audinifer.com", "vibuxer.com", "masukestin.com", "lulustream", "lulu"
+        ];
+
+        try {
+            if (host.includes("yonaplay")) {
+                return await this.customYonaplayExtractor(url, prefix);
+            }
+            for (const d of wishDomains) {
+                if (host.includes(d) || url.includes(d)) {
+                    const normUrl = url
+                        .replace("hgcloud.to", "hgplaycdn.com")
+                        .replace("streamwish.to", "hgplaycdn.com")
+                        .replace("streamwish.com", "hgplaycdn.com")
+                        .replace("lulustream.com", "hgplaycdn.com");
+                    return await this.customStreamWishExtractor(normUrl, prefix);
+                }
+            }
+            if (host.includes("mp4upload")) {
+                return await this.customMp4UploadExtractor(url, prefix);
+            }
+            if (host.includes("videa.hu") || host.includes("videakid.hu")) {
+                return await this.customVideaExtractor(url, prefix);
+            }
+            if (host.includes("dailymotion") || host.includes("dai.ly")) {
+                return await this.customDailymotionExtractor(url, prefix);
+            }
+            if (host.includes("4shared")) {
+                return await this.customFourSharedExtractor(url, prefix);
+            }
+            if (host.includes("mediafire")) {
+                return await this.customMediafireExtractor(url, prefix);
+            }
+            if (/dood|ds2play|d000d/i.test(host)) {
+                return await this.customDoodExtractor(url, prefix);
+            }
+            if (host.includes("videas.fr")) {
+                return await this.customVideasExtractor(url, prefix);
+            }
+            if (host.includes("dotplay.net")) {
+                return await this.customDotPlayExtractor(url, prefix);
+            }
+            if (url.includes(".m3u8") || url.includes(".mp4")) {
+                return [{
+                    url,
+                    quality: prefix,
+                    originalUrl: url,
+                    headers: this.getHeaders(url)
+                }];
+            }
+        } catch (e) {
+            console.log(`Extractor error (${prefix}): ${e}`);
+        }
+        return [];
+    }
+
+    async customYonaplayExtractor(url, prefix) {
+        const client = new Client();
+        const res = await client.get(url, {
+            "User-Agent": this.ua,
+            "Referer": `${this.baseUrl}/`
+        });
+        if (res.statusCode !== 200) return [];
+
+        const matches = res.body.match(/go_to_player\('([^']+)'\)/g) || [];
+        const results = [];
+        for (const m of matches) {
+            const raw = m.match(/go_to_player\('([^']+)'\)/)[1];
+            let subUrl = raw;
+            if (!raw.startsWith("http") && !raw.startsWith("//")) {
+                const decoded = this.base64Decode(raw);
+                if (decoded.startsWith("http") || decoded.startsWith("//")) {
+                    subUrl = decoded;
+                }
+            }
+            if (subUrl.startsWith("//")) subUrl = "https:" + subUrl;
+            if (!subUrl.startsWith("http")) continue;
+
+            const subVideos = await this.extractFromHoster(subUrl, `${prefix} (Yona)`);
+            if (subVideos && subVideos.length > 0) {
+                results.push(...subVideos);
+                break; // First working Yonaplay embed wins
+            }
+        }
+        return results;
+    }
+
+    async customMediafireExtractor(url, prefix) {
+        const client = new Client();
+        const res = await client.get(url, { "User-Agent": this.ua });
+        if (res.statusCode !== 200) return [];
+        const doc = new Document(res.body);
+        const btn = doc.selectFirst("a#downloadButton");
+        const videoUrl = btn ? (btn.getHref || btn.attr("href") || "") : "";
+        if (!videoUrl) return [];
+        return [{
+            url: videoUrl,
+            quality: prefix,
+            originalUrl: videoUrl,
+            headers: { "User-Agent": this.ua }
+        }];
+    }
+
+    async customDoodExtractor(url, prefix) {
+        const client = new Client();
+        const res = await client.get(url, {
+            "User-Agent": this.ua,
+            "Referer": `${this.baseUrl}/`
+        });
+        if (res.statusCode !== 200) return [];
+
+        const md5Match = res.body.match(/\/pass_md5\/[^'"\s]+/);
+        if (!md5Match) return [];
+        const host = this.getHost(res.url || url);
+        const origin = `https://${host}`;
+        const passRes = await client.get(origin + md5Match[0], {
+            "User-Agent": this.ua,
+            "Referer": res.url || url
+        });
+        if (passRes.statusCode !== 200 || !passRes.body.startsWith("http")) return [];
+
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let rnd = "";
+        for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
+        const token = md5Match[0].split("/").pop();
+        const videoUrl = `${passRes.body.trim()}${rnd}?token=${token}&expiry=${Date.now()}`;
+
+        return [{
+            url: videoUrl,
+            quality: prefix,
+            originalUrl: videoUrl,
+            headers: { "User-Agent": this.ua, "Referer": `${origin}/` }
+        }];
     }
 
     async customStreamWishExtractor(url, prefix) {
         const client = new Client();
-        const headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        const res = await client.get(url, {
+            "User-Agent": this.ua,
             "Referer": `${this.baseUrl}/`
-        };
-        const res = await client.get(url, headers);
-        if (res.statusCode !== 200) {
-            return [];
-        }
+        });
+        if (res.statusCode !== 200) return [];
 
         const html = res.body;
         const match = html.match(/eval\(function\(p,a,c,k,e,d\).*?return p\}\('(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\('\|'\)/s);
-        if (!match) {
-            return [];
-        }
+        if (!match) return [];
 
         let p = match[1];
         const a = parseInt(match[2], 10);
         const c = parseInt(match[3], 10);
-        const k = match[4].split('|');
+        const k = match[4].split("|");
 
         function baseN(num, b) {
             const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            if (num < b) {
-                return chars[num];
-            }
-            return baseN(Math.floor(num / b), b) + chars[num % b];
+            return num < b ? chars[num] : baseN(Math.floor(num / b), b) + chars[num % b];
         }
 
         for (let i = c - 1; i >= 0; i--) {
             if (k[i]) {
-                const baseValue = baseN(i, a);
-                const regex = new RegExp('\\b' + baseValue + '\\b', 'g');
+                const regex = new RegExp("\\b" + baseN(i, a) + "\\b", "g");
                 p = p.replace(regex, () => k[i]);
             }
         }
@@ -404,363 +765,203 @@ class DefaultExtension extends MProvider {
             if (braceEnd !== -1) {
                 try {
                     linksObj = JSON.parse(p.substring(braceStart, braceEnd + 1));
-                } catch (e) {
-                    linksObj = null;
-                }
+                } catch (e) {}
             }
         }
-        if (!linksObj) {
-            return [];
-        }
+        if (!linksObj) return [];
 
         let masterUrl = linksObj.hls2 || linksObj.hls3 || linksObj.hls4;
-        if (!masterUrl) {
-            return [];
-        }
+        if (!masterUrl) return [];
 
-        function getHost(u) {
-            const m = u.match(/https?:\/\/([^\/\?#]+)/);
-            return m ? m[1] : "";
-        }
-
+        const playerHost = this.getHost(url);
         if (masterUrl.startsWith("/")) {
-            masterUrl = "https://" + getHost(url) + masterUrl;
+            masterUrl = "https://" + playerHost + masterUrl;
         }
 
-        const playerHost = getHost(url);
-        const playlistHeaders = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        const playlistRes = await client.get(masterUrl, {
+            "User-Agent": this.ua,
             "Accept": "*/*",
             "Origin": "https://" + playerHost,
             "Referer": "https://" + playerHost + "/"
-        };
-
-        const playlistRes = await client.get(masterUrl, playlistHeaders);
-        if (playlistRes.statusCode !== 200) {
-            return [];
-        }
+        });
+        if (playlistRes.statusCode !== 200) return [];
 
         const masterPlaylist = playlistRes.body;
-        const pathEndIndex = masterUrl.indexOf('?');
-        let cleanUrl = pathEndIndex !== -1 ? masterUrl.substring(0, pathEndIndex) : masterUrl;
-        let masterBase = cleanUrl.substring(0, cleanUrl.lastIndexOf('/')) + '/';
-
-        const separator = '#EXT-X-STREAM-INF:';
-        const parts = masterPlaylist.split(separator);
+        const qIdx = masterUrl.indexOf("?");
+        const cleanUrl = qIdx !== -1 ? masterUrl.substring(0, qIdx) : masterUrl;
+        const masterBase = cleanUrl.substring(0, cleanUrl.lastIndexOf("/")) + "/";
+        const parts = masterPlaylist.split("#EXT-X-STREAM-INF:");
         const videos = [];
-        const onlyUaHeaders = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        };
 
         for (let i = 1; i < parts.length; i++) {
             const part = parts[i];
-            let resolution = "";
             const resMatch = part.match(/RESOLUTION=\d+x(\d+)/);
-            if (resMatch) {
-                resolution = resMatch[1] + "p";
-            } else {
-                resolution = "Video";
-            }
+            const resolution = resMatch ? resMatch[1] + "p" : "Video";
+            const nl = part.indexOf("\n");
+            if (nl === -1) continue;
+            const after = part.substring(nl + 1).trim();
+            const nl2 = after.indexOf("\n");
+            const subPath = nl2 !== -1 ? after.substring(0, nl2).trim() : after;
+            if (!subPath) continue;
 
-            const firstNewlineIndex = part.indexOf('\n');
-            if (firstNewlineIndex !== -1) {
-                let afterNewline = part.substring(firstNewlineIndex + 1).trim();
-                const secondNewlineIndex = afterNewline.indexOf('\n');
-                let subPath = secondNewlineIndex !== -1 ? afterNewline.substring(0, secondNewlineIndex).trim() : afterNewline;
-
-                if (subPath.length > 0) {
-                    const videoUrl = subPath.startsWith("http") ? subPath : (masterBase + subPath);
-                    videos.push({
-                        url: videoUrl,
-                        quality: `${prefix} - ${resolution}`,
-                        originalUrl: videoUrl,
-                        headers: onlyUaHeaders
-                    });
-                }
-            }
+            const videoUrl = subPath.startsWith("http") ? subPath : (masterBase + subPath);
+            videos.push({
+                url: videoUrl,
+                quality: `${prefix} (${resolution})`,
+                originalUrl: videoUrl,
+                headers: { "User-Agent": this.ua }
+            });
         }
-
         return videos;
     }
 
     async customVideaExtractor(url, prefix) {
         const client = new Client();
-        const headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": `${this.baseUrl}/`
-        };
+        const headers = { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` };
         const res = await client.get(url, headers);
-        if (res.statusCode !== 200) {
-            return [];
-        }
+        if (res.statusCode !== 200) return [];
 
-        const html = res.body;
         const videoIdMatch = url.match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([^?#&]+)/);
-        if (!videoIdMatch) {
-            return [];
-        }
+        if (!videoIdMatch) return [];
         const videoId = videoIdMatch[1];
 
-        const xtMatch = html.match(/_xt\s*=\s*"([^"]+)"/);
-        if (!xtMatch) {
-            return [];
-        }
+        const xtMatch = res.body.match(/_xt\s*=\s*"([^"]+)"/);
+        if (!xtMatch) return [];
 
         const nonce = xtMatch[1];
         const l = nonce.substring(0, 32);
         const s = nonce.substring(32);
-        const staticSecret = 'xHb0ZvME5q8CBcoQi6AngerDu3FGO9fkUlwPmLVY_RTzj2hJIS4NasXWKy1td7p';
-        let result = '';
+        const staticSecret = "xHb0ZvME5q8CBcoQi6AngerDu3FGO9fkUlwPmLVY_RTzj2hJIS4NasXWKy1td7p";
+        let result = "";
         for (let i = 0; i < 32; i++) {
             const secretIdx = staticSecret.indexOf(l[i]);
             if (secretIdx === -1) continue;
-            const idx = secretIdx - 31;
-            result += s[i - idx];
+            result += s[i - (secretIdx - 31)];
         }
 
         const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         let randomSeed = "";
-        for (let i = 0; i < 8; i++) {
-            randomSeed += chars.charAt(Math.floor(Math.random() * chars.length));
-        }
+        for (let i = 0; i < 8; i++) randomSeed += chars.charAt(Math.floor(Math.random() * chars.length));
 
-        const tVal = result.substring(0, 16);
-        const xmlUrl = `https://videa.hu/player/xml?v=${videoId}&_s=${randomSeed}&_t=${tVal}`;
+        const xmlUrl = `https://videa.hu/player/xml?v=${videoId}&_s=${randomSeed}&_t=${result.substring(0, 16)}`;
         const xmlRes = await client.get(xmlUrl, headers);
-        if (xmlRes.statusCode !== 200) {
-            return [];
-        }
+        if (xmlRes.statusCode !== 200) return [];
 
         let xmlText = xmlRes.body;
-        if (!xmlText.startsWith('<?xml')) {
-            const key = result.substring(16) + randomSeed + (xmlRes.headers['x-videa-xs'] || '');
-
-            function rc4Decrypt(cipherBytes, keyStr) {
-                let S = [];
-                for (let i = 0; i < 256; i++) {
-                    S[i] = i;
-                }
-                let j = 0;
-                for (let i = 0; i < 256; i++) {
-                    j = (j + S[i] + keyStr.charCodeAt(i % keyStr.length)) % 256;
-                    let temp = S[i];
-                    S[i] = S[j];
-                    S[j] = temp;
-                }
-                let i = 0;
-                j = 0;
-                let decrypted = "";
-                for (let m = 0; m < cipherBytes.length; m++) {
-                    i = (i + 1) % 256;
-                    j = (j + S[i]) % 256;
-                    let temp = S[i];
-                    S[i] = S[j];
-                    S[j] = temp;
-                    let k = S[(S[i] + S[j]) % 256];
-                    decrypted += String.fromCharCode(k ^ cipherBytes[m]);
-                }
-                return decrypted;
-            }
-
+        if (!xmlText.startsWith("<?xml")) {
+            const key = result.substring(16) + randomSeed + (xmlRes.headers["x-videa-xs"] || "");
             const cipherBytes = this.base64ToBytes(xmlText);
-            xmlText = rc4Decrypt(cipherBytes, key);
+            const S = [];
+            for (let i = 0; i < 256; i++) S[i] = i;
+            let j = 0;
+            for (let i = 0; i < 256; i++) {
+                j = (j + S[i] + key.charCodeAt(i % key.length)) % 256;
+                const tmp = S[i]; S[i] = S[j]; S[j] = tmp;
+            }
+            let i = 0;
+            j = 0;
+            let decrypted = "";
+            for (let m = 0; m < cipherBytes.length; m++) {
+                i = (i + 1) % 256;
+                j = (j + S[i]) % 256;
+                const tmp = S[i]; S[i] = S[j]; S[j] = tmp;
+                decrypted += String.fromCharCode(S[(S[i] + S[j]) % 256] ^ cipherBytes[m]);
+            }
+            xmlText = decrypted;
         }
 
         const videos = [];
-        const sourceUrlMatches = xmlText.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/g);
-        if (sourceUrlMatches) {
-            for (const match of sourceUrlMatches) {
-                const urlMatch = match.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/);
-                let videoUrl = urlMatch[1].trim();
+        const sourceMatches = xmlText.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/g) || [];
+        for (const match of sourceMatches) {
+            const urlMatch = match.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/);
+            let videoUrl = urlMatch ? urlMatch[1].trim() : "";
+            if (!videoUrl) continue;
+            if (videoUrl.startsWith("//")) videoUrl = "https:" + videoUrl;
 
-                const nameMatch = match.match(/name="([^"]+)"/);
-                const expMatch = match.match(/exp="([^"]+)"/);
+            const nameMatch = match.match(/name="([^"]+)"/);
+            const expMatch = match.match(/exp="([^"]+)"/);
+            const name = nameMatch ? nameMatch[1] : "Video";
+            const exp = expMatch ? expMatch[1] : "";
 
-                if (videoUrl) {
-                    if (videoUrl.startsWith('//')) {
-                        videoUrl = 'https:' + videoUrl;
-                    }
-
-                    const name = nameMatch ? nameMatch[1] : 'Video';
-                    const exp = expMatch ? expMatch[1] : '';
-
-                    if (name && exp) {
-                        const hashTag = `<hash_value_${name}>([^<]+)<\/hash_value_${name}>`;
-                        const hashMatch = xmlText.match(new RegExp(hashTag));
-                        if (hashMatch) {
-                            const hashVal = hashMatch[1].trim();
-                            videoUrl = videoUrl + (videoUrl.includes('?') ? '&' : '?') + `md5=${hashVal}&expires=${exp}`;
-                        }
-                    }
-
-                    videos.push({
-                        url: videoUrl,
-                        quality: `${prefix} Videa - ${name}`,
-                        originalUrl: videoUrl,
-                        headers: {
-                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                        }
-                    });
+            if (name && exp) {
+                const hashMatch = xmlText.match(new RegExp(`<hash_value_${name}>([^<]+)<\\/hash_value_${name}>`));
+                if (hashMatch) {
+                    videoUrl += (videoUrl.includes("?") ? "&" : "?") + `md5=${hashMatch[1].trim()}&expires=${exp}`;
                 }
             }
-        }
 
+            videos.push({
+                url: videoUrl,
+                quality: `${prefix} (${name})`,
+                originalUrl: videoUrl,
+                headers: { "User-Agent": this.ua }
+            });
+        }
         return videos;
     }
 
     async customMp4UploadExtractor(url, prefix) {
         const client = new Client();
-        const headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://mp4upload.com/"
-        };
+        const headers = { "User-Agent": this.ua, "Referer": "https://mp4upload.com/" };
         const res = await client.get(url, headers);
         if (res.statusCode !== 200 || res.body.includes("File was deleted") || res.body.includes("File Not Found")) {
             return [];
         }
 
-        let html = res.body;
+        const html = res.body;
         let script = "";
-
         const match = html.match(/eval\(function\(p,a,c,k,e,d\).*?return p\}\('(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\('\|'\)/s);
         if (match) {
             let p = match[1];
             const a = parseInt(match[2], 10);
             const c = parseInt(match[3], 10);
-            const k = match[4].split('|');
-
+            const k = match[4].split("|");
             function baseN(num, b) {
                 const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-                if (num < b) {
-                    return chars[num];
-                }
-                return baseN(Math.floor(num / b), b) + chars[num % b];
+                return num < b ? chars[num] : baseN(Math.floor(num / b), b) + chars[num % b];
             }
-
             for (let i = c - 1; i >= 0; i--) {
-                if (k[i]) {
-                    const baseValue = baseN(i, a);
-                    const regex = new RegExp('\\b' + baseValue + '\\b', 'g');
-                    p = p.replace(regex, () => k[i]);
-                }
+                if (k[i]) p = p.replace(new RegExp("\\b" + baseN(i, a) + "\\b", "g"), () => k[i]);
             }
             script = p;
         } else {
             const scriptRegex = /<script[^>]*>([\s\S]*?)<\/script>/gi;
             let m;
             while ((m = scriptRegex.exec(html)) !== null) {
-                const content = m[1];
-                if (content.includes("player.src(")) {
-                    script = content;
+                if (m[1].includes("player.src(")) {
+                    script = m[1];
                     break;
                 }
             }
         }
-
-        if (!script) {
-            return [];
-        }
+        if (!script) return [];
 
         const srcMatch = script.match(/src\s*:\s*["']([^"']+)["']/);
-        if (!srcMatch) {
-            return [];
-        }
-        const videoUrl = srcMatch[1];
-
-        let resolution = "Unknown resolution";
+        if (!srcMatch) return [];
         const resMatch = script.match(/\bHEIGHT=(\d+)/i);
-        if (resMatch) {
-            resolution = resMatch[1] + "p";
-        }
-
-        const quality = `${prefix} Mp4Upload - ${resolution}`;
+        const resolution = resMatch ? resMatch[1] + "p" : "MP4";
 
         return [{
-            url: videoUrl,
-            quality: quality,
-            originalUrl: videoUrl,
-            headers: headers
+            url: srcMatch[1],
+            quality: `${prefix} (${resolution})`,
+            originalUrl: srcMatch[1],
+            headers
         }];
-    }
-
-    absoluteUrl(subPath, masterUrl) {
-        if (subPath.startsWith("http")) return subPath;
-        const pathEndIndex = masterUrl.indexOf('?');
-        let cleanUrl = pathEndIndex !== -1 ? masterUrl.substring(0, pathEndIndex) : masterUrl;
-        let masterBase = cleanUrl.substring(0, cleanUrl.lastIndexOf('/')) + '/';
-        if (subPath.startsWith("/")) {
-            const hostMatch = masterUrl.match(/(https?:\/\/[^\/]+)/);
-            const host = hostMatch ? hostMatch[1] : "";
-            return host + subPath;
-        }
-        return masterBase + subPath;
     }
 
     async customDailymotionExtractor(url, prefix) {
         const client = new Client();
-
         let videoIdMatch = url.match(/(?:dailymotion\.com\/(?:embed\/)?video\/|dai\.ly\/)([a-zA-Z0-9]+)/);
-        if (!videoIdMatch) {
-            videoIdMatch = url.match(/(?:video|embed\/video)\/([a-zA-Z0-9]+)/);
-        }
+        if (!videoIdMatch) videoIdMatch = url.match(/(?:video|embed\/video)\/([a-zA-Z0-9]+)/);
         if (!videoIdMatch) return [];
         const videoId = videoIdMatch[1];
 
-        const dmHeaders = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://www.dailymotion.com/"
-        };
-
-        const normalizeUrl = (u) => {
-            if (!u) return null;
-            return u.replace(/\\\//g, '/').replace(/\\\\/g, '');
-        };
-
-        const buildQualityEntries = (masterUrl, qualities) => {
-            const qualityMap = [
-                { label: "1080p", keys: ["1080"] },
-                { label: "720p",  keys: ["720"] },
-                { label: "480p",  keys: ["480"] },
-                { label: "380p",  keys: ["380"] },
-                { label: "240p",  keys: ["240"] },
-                { label: "144p",  keys: ["144"] }
-            ];
-
-            const videos = [];
-            for (const q of qualityMap) {
-                let found = false;
-                for (const key of q.keys) {
-                    if (qualities[key] && qualities[key].length > 0) {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) continue;
-
-                videos.push({
-                    url: masterUrl + `#q=${q.label.replace('p', '')}`,
-                    quality: `${prefix} Dailymotion - ${q.label}`,
-                    originalUrl: masterUrl,
-                    headers: dmHeaders
-                });
-            }
-
-            if (videos.length === 0) {
-                videos.push({
-                    url: masterUrl,
-                    quality: `${prefix} Dailymotion - Auto`,
-                    originalUrl: masterUrl,
-                    headers: dmHeaders
-                });
-            }
-
-            return videos;
-        };
+        const dmHeaders = { "User-Agent": this.ua, "Referer": "https://www.dailymotion.com/" };
+        const normalizeUrl = (u) => u ? u.replace(/\\\//g, "/").replace(/\\\\/g, "") : null;
 
         try {
-            const metadataUrl = `https://www.dailymotion.com/player/metadata/video/${videoId}`;
-            const metaRes = await client.get(metadataUrl, {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            const metaRes = await client.get(`https://www.dailymotion.com/player/metadata/video/${videoId}`, {
+                "User-Agent": this.ua,
                 "Accept": "application/json, text/plain, */*"
             });
             if (metaRes.statusCode === 200) {
@@ -769,110 +970,62 @@ class DefaultExtension extends MProvider {
                 if (qualities && qualities.auto && qualities.auto.length > 0) {
                     const masterUrl = normalizeUrl(qualities.auto[0].url);
                     if (masterUrl) {
-                        return buildQualityEntries(masterUrl, qualities);
+                        return [{
+                            url: masterUrl,
+                            quality: `${prefix} (Auto)`,
+                            originalUrl: masterUrl,
+                            headers: dmHeaders
+                        }];
                     }
                 }
             }
-        } catch (e) {
-            console.log(`Dailymotion metadata API error: ${e}`);
-        }
-
-        try {
-            const embedUrl = `https://www.dailymotion.com/embed/video/${videoId}`;
-            const res = await client.get(embedUrl, {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": `${this.baseUrl}/`
-            });
-            if (res.statusCode === 200) {
-                const m3u8Match = res.body.match(/"manifestUrl"\s*:\s*"([^"]+)"/);
-                if (m3u8Match) {
-                    const masterUrl = normalizeUrl(m3u8Match[1]);
-                    if (masterUrl) {
-                        const videos = [];
-                        const standardQualities = ['1080p', '720p', '480p', '380p'];
-                        for (const q of standardQualities) {
-                            videos.push({
-                                url: masterUrl + `#q=${q.replace('p', '')}`,
-                                quality: `${prefix} Dailymotion - ${q}`,
-                                originalUrl: masterUrl,
-                                headers: dmHeaders
-                            });
-                        }
-                        return videos;
-                    }
-                }
-            }
-        } catch (e) {
-            console.log(`Dailymotion embed fallback error: ${e}`);
-        }
-
+        } catch (e) {}
         return [];
     }
 
     async customFourSharedExtractor(url, prefix) {
         const client = new Client();
-        const headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://yonaplay.net/"
-        };
-        const res = await client.get(url, headers);
+        const res = await client.get(url, { "User-Agent": this.ua, "Referer": "https://yonaplay.net/" });
         if (res.statusCode !== 200) return [];
-
-        const html = res.body;
-        let videoUrl = "";
-        const doc = new Document(html);
-        const sourceEl = doc.selectFirst('source');
-        if (sourceEl) {
-            videoUrl = sourceEl.attr('src');
-        }
+        const doc = new Document(res.body);
+        const sourceEl = doc.selectFirst("source");
+        let videoUrl = sourceEl ? sourceEl.attr("src") : "";
         if (!videoUrl) {
-            const m = html.match(/<source[^>]*src="([^"]+)"/i);
+            const m = res.body.match(/<source[^>]*src="([^"]+)"/i);
             if (m) videoUrl = m[1];
         }
-
         if (!videoUrl) return [];
         return [{
             url: videoUrl,
-            quality: `${prefix} 4Shared - Video`,
+            quality: prefix,
             originalUrl: videoUrl,
-            headers: {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
+            headers: { "User-Agent": this.ua }
         }];
     }
 
     async customVideasExtractor(url, prefix) {
         const client = new Client();
-        const headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        };
-        const res = await client.get(url, headers);
+        const res = await client.get(url, { "User-Agent": this.ua });
         if (res.statusCode !== 200) return [];
-
-        const html = res.body;
-        const scriptMatch = html.match(/<script[^>]*id="data-embed"[^>]*>([\s\S]*?)<\/script>/i);
-        if (!scriptMatch) return [];
-
+        const m = res.body.match(/<script[^>]*id="data-embed"[^>]*>([\s\S]*?)<\/script>/i);
+        if (!m) return [];
         try {
-            const data = JSON.parse(scriptMatch[1]);
+            const data = JSON.parse(m[1]);
             const videos = [];
-            if (data.medias && data.medias.length > 0) {
+            if (Array.isArray(data.medias)) {
                 for (const media of data.medias) {
                     if (media.src) {
                         videos.push({
                             url: media.src,
-                            quality: `${prefix} Videas - Video`,
+                            quality: prefix,
                             originalUrl: media.src,
-                            headers: {
-                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                            }
+                            headers: { "User-Agent": this.ua }
                         });
                     }
                 }
             }
             return videos;
         } catch (e) {
-            console.log(`Videas parse error: ${e}`);
             return [];
         }
     }
@@ -881,461 +1034,40 @@ class DefaultExtension extends MProvider {
         const codeMatch = url.match(/embed\/([a-zA-Z0-9]+)/);
         if (!codeMatch) return [];
         const code = codeMatch[1];
-
         const client = new Client();
-        const apiUrl = `https://dotplay.net/api.php?code=${code}`;
-        const headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        const res = await client.get(`https://dotplay.net/api.php?code=${code}`, {
+            "User-Agent": this.ua,
             "Accept": "application/json",
             "Referer": `https://dotplay.net/embed/${code}`
-        };
-
-        const res = await client.get(apiUrl, headers);
+        });
         if (res.statusCode !== 200) return [];
-
         try {
             const data = JSON.parse(res.body);
             if (data.success && data.video_url) {
-                const decoded = this.base64Decode(data.video_url);
-                const parts = decoded.split('|');
-                const videoUrl = parts[0];
+                const videoUrl = this.base64Decode(data.video_url).split("|")[0];
                 if (videoUrl) {
                     return [{
                         url: videoUrl,
-                        quality: `${prefix} DotPlay - Video`,
+                        quality: prefix,
                         originalUrl: videoUrl,
-                        headers: {
-                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                        }
+                        headers: { "User-Agent": this.ua }
                     }];
                 }
             }
-        } catch (e) {
-            console.log(`DotPlay parse error: ${e}`);
-        }
+        } catch (e) {}
         return [];
-    }
-
-    async getVideoList(url) {
-        const targetUrl = this.ensureAbsoluteUrl(url);
-        if (!targetUrl) {
-            throw new Error("Empty episode URL");
-        }
-
-        const client = new Client();
-        const res = await client.get(targetUrl, this.getHeaders(targetUrl));
-        if (res.statusCode !== 200) {
-            throw new Error(`Failed to fetch episode page: ${res.statusCode}`);
-        }
-
-        const html = res.body;
-        let zgVal = null;
-        let zhVal = null;
-
-        let zgMatch = html.match(/_zX\s*=\s*["']([^"']+)["']/);
-        let zhMatch = html.match(/_zK\s*=\s*["']([^"']+)["']/);
-        if (zgMatch && zhMatch) {
-            zgVal = zgMatch[1];
-            zhVal = zhMatch[1];
-        }
-
-        if (!zgVal || !zhVal) {
-            zgMatch = html.match(/_zG\s*=\s*["']([^"']+)["']/);
-            zhMatch = html.match(/_zH\s*=\s*["']([^"']+)["']/);
-            if (zgMatch && zhMatch) {
-                zgVal = zgMatch[1];
-                zhVal = zhMatch[1];
-            }
-        }
-
-        if (!zgVal || !zhVal) {
-            const resVarMatch = html.match(/resourceRegistry\s*=\s*JSON\.parse\(atob\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\)/);
-            const cfgVarMatch = html.match(/configRegistry\s*=\s*JSON\.parse\(atob\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\)/);
-            if (resVarMatch && cfgVarMatch) {
-                const resVarName = resVarMatch[1];
-                const cfgVarName = cfgVarMatch[1];
-                const resRegex = new RegExp(resVarName + '\\s*=\\s*["\']([^"\']+)["\']');
-                const cfgRegex = new RegExp(cfgVarName + '\\s*=\\s*["\']([^"\']+)["\']');
-                const rm = html.match(resRegex);
-                const cm = html.match(cfgRegex);
-                if (rm && cm) {
-                    zgVal = rm[1];
-                    zhVal = cm[1];
-                }
-            }
-        }
-
-        if (!zgVal || !zhVal) {
-            return [];
-        }
-
-        const resourceRegistry = JSON.parse(this.base64Decode(zgVal));
-        const configRegistry = JSON.parse(this.base64Decode(zhVal));
-
-        const doc = new Document(html);
-        const serverElements = doc.select('a.server-link');
-        const videos = [];
-        const apiKey = "23a97133-caf3-4eb4-9466-93d0a4ff8198";
-        const wishDomains = ["streamwish", "hgcloud.to", "hgplaycdn.com", "hglamioz.com", "niramirus.com", "playnixes.com", "medixiru.com", "hanerix.com", "audinifer.com", "vibuxer.com", "masukestin.com", "lulustream", "lulu"];
-
-        const extractFromServer = async (decoded, serverName) => {
-            const results = [];
-            try {
-                let streamwishUrl = decoded;
-                let isStreamWish = false;
-                for (const domain of wishDomains) {
-                    if (streamwishUrl.includes(domain)) {
-                        isStreamWish = true;
-                        break;
-                    }
-                }
-
-                if (isStreamWish) {
-                    streamwishUrl = streamwishUrl.replace("hgcloud.to", "hgplaycdn.com")
-                                                 .replace("streamwish.to", "hgplaycdn.com")
-                                                 .replace("streamwish.com", "hgplaycdn.com")
-                                                 .replace("lulustream.com", "hgplaycdn.com");
-                    const wishVideos = await this.customStreamWishExtractor(streamwishUrl, serverName);
-                    if (wishVideos) results.push(...wishVideos);
-                } else if (decoded.includes("mp4upload.com")) {
-                    const mp4Videos = await this.customMp4UploadExtractor(decoded, serverName);
-                    if (mp4Videos) results.push(...mp4Videos);
-                } else if (decoded.includes("videa.hu") || decoded.includes("videakid.hu")) {
-                    const videaVideos = await this.customVideaExtractor(decoded, serverName);
-                    if (videaVideos) results.push(...videaVideos);
-                } else if (decoded.includes("dailymotion.com")) {
-                    const dmVideos = await this.customDailymotionExtractor(decoded, serverName);
-                    if (dmVideos) results.push(...dmVideos);
-                } else if (decoded.includes("4shared.com")) {
-                    const fsVideos = await this.customFourSharedExtractor(decoded, serverName);
-                    if (fsVideos) results.push(...fsVideos);
-                } else if (decoded.includes("videas.fr")) {
-                    const vdVideos = await this.customVideasExtractor(decoded, serverName);
-                    if (vdVideos) results.push(...vdVideos);
-                } else if (decoded.includes("dotplay.net")) {
-                    const dpVideos = await this.customDotPlayExtractor(decoded, serverName);
-                    if (dpVideos) results.push(...dpVideos);
-                } else if (decoded.startsWith("https://yonaplay.net/embed.php?id=")) {
-                    const yonaHeaders = {
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                        "Referer": `${this.baseUrl}/`
-                    };
-                    const yonaRes = await client.get(decoded, yonaHeaders);
-                    if (yonaRes.statusCode === 200) {
-                        const yonaHtml = yonaRes.body;
-                        const playerMatches = yonaHtml.match(/go_to_player\('([^']+)'\)/g);
-                        if (playerMatches) {
-                            for (const matchText of playerMatches) {
-                                const b64Text = matchText.match(/go_to_player\('([^']+)'\)/)[1];
-                                let subUrl = this.base64Decode(b64Text);
-
-                                let isSubStreamWish = false;
-                                for (const domain of wishDomains) {
-                                    if (subUrl.includes(domain)) {
-                                        isSubStreamWish = true;
-                                        break;
-                                    }
-                                }
-
-                                if (isSubStreamWish) {
-                                    subUrl = subUrl.replace("hgcloud.to", "hgplaycdn.com")
-                                                   .replace("streamwish.to", "hgplaycdn.com")
-                                                   .replace("streamwish.com", "hgplaycdn.com")
-                                                   .replace("lulustream.com", "hgplaycdn.com");
-                                    const wishVideos = await this.customStreamWishExtractor(subUrl, `${serverName} (Yona)`);
-                                    if (wishVideos) results.push(...wishVideos);
-                                } else if (subUrl.includes("mp4upload.com")) {
-                                    const mp4Videos = await this.customMp4UploadExtractor(subUrl, `${serverName} (Yona)`);
-                                    if (mp4Videos) results.push(...mp4Videos);
-                                } else if (subUrl.includes("videa.hu") || subUrl.includes("videakid.hu")) {
-                                    const videaVideos = await this.customVideaExtractor(subUrl, `${serverName} (Yona)`);
-                                    if (videaVideos) results.push(...videaVideos);
-                                } else if (subUrl.includes("dailymotion.com")) {
-                                    const dmVideos = await this.customDailymotionExtractor(subUrl, `${serverName} (Yona)`);
-                                    if (dmVideos) results.push(...dmVideos);
-                                } else if (subUrl.includes("4shared.com")) {
-                                    const fsVideos = await this.customFourSharedExtractor(subUrl, `${serverName} (Yona)`);
-                                    if (fsVideos) results.push(...fsVideos);
-                                } else if (subUrl.includes("videas.fr")) {
-                                    const vdVideos = await this.customVideasExtractor(subUrl, `${serverName} (Yona)`);
-                                    if (vdVideos) results.push(...vdVideos);
-                                } else if (subUrl.includes("dotplay.net")) {
-                                    const dpVideos = await this.customDotPlayExtractor(subUrl, `${serverName} (Yona)`);
-                                    if (dpVideos) results.push(...dpVideos);
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (e) {
-                console.log(`Server ${serverName} extraction error: ${e}`);
-            }
-            return results;
-        };
-
-        const extractFromMp4UploadDownload = async (mp4Url, qualityLabel) => {
-            try {
-                let embedUrl = mp4Url;
-                const mp4match = mp4Url.match(/mp4upload\.com\/(?:embed-)?([a-zA-Z0-9]+)(?:\.html)?/);
-                if (mp4match) {
-                    embedUrl = `https://www.mp4upload.com/embed-${mp4match[1]}.html`;
-                }
-                const prefixName = `Mp4Upload (Download) - ${qualityLabel}`;
-                return await this.customMp4UploadExtractor(embedUrl, prefixName);
-            } catch (e) {
-                console.log(`Mp4Upload download extraction error: ${e}`);
-            }
-            return [];
-        };
-
-        const serverPromises = [];
-        for (const element of serverElements) {
-            const serverIdStr = element.attr('data-server-id');
-            if (!serverIdStr) continue;
-
-            const serverId = parseInt(serverIdStr, 10);
-            if (serverId >= resourceRegistry.length) continue;
-
-            const serverNameSpan = element.selectFirst('span.ser');
-            const serverName = serverNameSpan ? serverNameSpan.text.trim() : `Server ${serverId}`;
-
-            const resData = resourceRegistry[serverId];
-            const confData = configRegistry[serverId];
-
-            const resCleaned = resData.split('').reverse().join('').replace(/[^A-Za-z0-9\+\/\=]/g, '');
-
-            const k_b64 = confData.k;
-            const indexVal = parseInt(this.base64Decode(k_b64), 10);
-            const offset = confData.d[indexVal];
-
-            let decoded = this.base64Decode(resCleaned);
-            if (offset > 0) {
-                decoded = decoded.slice(0, -offset);
-            }
-
-            if (decoded.startsWith("https://yonaplay.net/embed.php?id=")) {
-                decoded += "&apiKey=" + apiKey;
-            }
-
-            const timeoutGuard = new Promise((resolve) => {
-                setTimeout(() => { console.log(`Server ${serverName} timed out`); resolve([]); }, 15000);
-            });
-            serverPromises.push(Promise.race([extractFromServer(decoded, serverName), timeoutGuard]));
-        }
-
-        try {
-            const mrMatch = html.match(/_m\s*=\s*\{"r"\s*:\s*"([^"]+)"\}/);
-            const tlMatch = html.match(/_t\s*=\s*\{"l"\s*:\s*"([^"]+)"\}/);
-            const sMatch = html.match(/_s\s*=\s*(\[[^\]]+\]);/);
-
-            if (mrMatch && tlMatch && sMatch) {
-                const secret = this.base64Decode(mrMatch[1]);
-                const count = parseInt(tlMatch[1], 10);
-                const sList = JSON.parse(sMatch[1]);
-
-                const pVars = {};
-                for (let i = 0; i < count; i++) {
-                    const pMatch = html.match(new RegExp(`_p${i}\\s*=\\s*(\\[[^\\]]*\\]);`));
-                    if (pMatch) {
-                        pVars[i] = JSON.parse(pMatch[1]);
-                    }
-                }
-
-                const decryptWitUrl = (rawHex, secretKey) => {
-                    let out = "";
-                    const bytes = [];
-                    for (let k = 0; k < rawHex.length; k += 2) {
-                        bytes.push(parseInt(rawHex.substr(k, 2), 16));
-                    }
-                    const keylen = secretKey.length;
-                    for (let k = 0; k < bytes.length; k++) {
-                        out += String.fromCharCode(bytes[k] ^ secretKey.charCodeAt(k % keylen));
-                    }
-                    return out;
-                };
-
-                const qualityLists = doc.select('ul.quality-list');
-                for (const ul of qualityLists) {
-                    const firstLi = ul.selectFirst('li');
-                    const labelText = firstLi ? firstLi.text.trim() : "";
-                    let qualityLabel = "";
-                    if (labelText.includes("FHD")) qualityLabel = "FHD";
-                    else if (labelText.includes("HD")) qualityLabel = "HD";
-                    else if (labelText.includes("SD")) qualityLabel = "SD";
-                    else qualityLabel = labelText;
-
-                    const downloadLinks = ul.select('a.download-link');
-                    for (const link of downloadLinks) {
-                        const spanNotice = link.selectFirst('span.notice');
-                        const hostName = spanNotice ? spanNotice.text.trim().toLowerCase() : "";
-                        if (hostName.includes("mp4upload")) {
-                            const dataIndexStr = link.attr('data-index');
-                            if (dataIndexStr) {
-                                const dataIndex = parseInt(dataIndexStr, 10);
-                                if (dataIndex < count && sList[dataIndex] && pVars[dataIndex]) {
-                                    try {
-                                        const seqDecrypted = decryptWitUrl(sList[dataIndex], secret);
-                                        const seq = JSON.parse(seqDecrypted);
-                                        const chunks = pVars[dataIndex];
-                                        const decryptedChunks = chunks.map(chunk => decryptWitUrl(chunk, secret));
-
-                                        const arranged = new Array(seq.length);
-                                        for (let j = 0; j < seq.length; j++) {
-                                            arranged[seq[j]] = decryptedChunks[j];
-                                        }
-                                        const finalUrl = arranged.join("");
-                                        if (finalUrl) {
-                                            const mp4TimeoutGuard = new Promise((resolve) => {
-                                                setTimeout(() => { console.log(`Mp4Upload download ${qualityLabel} timed out`); resolve([]); }, 15000);
-                                            });
-                                            serverPromises.push(Promise.race([extractFromMp4UploadDownload(finalUrl, qualityLabel), mp4TimeoutGuard]));
-                                        }
-                                    } catch (err) {
-                                        console.log(`Decrypt error for index ${dataIndex}: ${err}`);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (e) {
-            console.log(`Error parsing download section: ${e}`);
-        }
-
-        const allResults = await Promise.all(serverPromises);
-        for (const serverVideos of allResults) {
-            if (serverVideos && serverVideos.length) {
-                videos.push(...serverVideos);
-            }
-        }
-
-        let preferredQuality = "1080p";
-        let preferredServer = "any";
-        try {
-            const preferences = new SharedPreferences();
-            preferredQuality = preferences.get("pref_quality") || "1080p";
-            preferredServer = preferences.get("pref_server") || "any";
-        } catch (e) {
-            console.log(`Error reading preferences: ${e}`);
-        }
-
-        const getQualityRank = (qualityStr) => {
-            const q = qualityStr.toLowerCase();
-            if (q.includes("1080") || q.includes("fhd")) return 1080;
-            if (q.includes("720") || q.includes("hd")) return 720;
-            if (q.includes("480") || q.includes("sd")) return 480;
-            if (q.includes("360")) return 360;
-            if (q.includes("auto") || q.includes("multi")) return 1;
-            return 0;
-        };
-
-        const scoreVideo = (video) => {
-            let score = 0;
-            const qualityStr = video.quality;
-            const qLower = qualityStr.toLowerCase();
-            const prefQualityLow = preferredQuality.toLowerCase();
-            const prefServerLow = preferredServer.toLowerCase();
-
-            if (prefQualityLow !== "auto") {
-                if (qLower.includes(prefQualityLow)) {
-                    score += 10000;
-                }
-            } else {
-                if (qLower.includes("auto") || qLower.includes("multi")) {
-                    score += 10000;
-                }
-            }
-
-            if (prefServerLow !== "any" && prefServerLow !== "any server") {
-                if (qLower.includes(prefServerLow)) {
-                    score += 5000;
-                }
-            }
-
-            score += getQualityRank(qualityStr);
-            return score;
-        };
-
-        videos.sort((a, b) => scoreVideo(b) - scoreVideo(a));
-
-        return videos;
     }
 
     getFilterList() {
         return [
             {
-                type_name: 'SelectFilter',
-                name: 'تصنيف الأنمي',
-                type: 'genre',
+                type_name: "SelectFilter",
+                name: "القسم",
+                type: "listing",
                 state: 0,
                 values: [
-                    { type_name: 'SelectOption', name: 'الكل', value: '' },
-                    { type_name: 'SelectOption', name: 'أطفال', value: 'anime-genre/%d8%a3%d8%b7%d9%81%d8%a7%d9%84/' },
-                    { type_name: 'SelectOption', name: 'أكشن', value: 'anime-genre/%d8%a3%d9%83%d8%b4%d9%86/' },
-                    { type_name: 'SelectOption', name: 'إثارة', value: 'anime-genre/%d8%a5%d8%ab%d8%a7%d8%b1%d8%a9/' },
-                    { type_name: 'SelectOption', name: 'ايتشي', value: 'anime-genre/%d8%a7%d9%8a%d8%aa%d8%b4%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'ايسيكاي', value: 'anime-genre/%d8%a7%d9%8a%d8%b3%d9%8a%d9%83%d8%a7%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'بوليسي', value: 'anime-genre/%d8%a8%d9%88%d9%84%d9%8a%d8%b3%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'تاريخي', value: 'anime-genre/%d8%aa%d8%a7%d8%b1%d9%8a%d8%ae%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'تحقيق', value: 'anime-genre/%d8%aa%d8%ad%d9%82%d9%8a%d9%82/' },
-                    { type_name: 'SelectOption', name: 'تشويق', value: 'anime-genre/%d8%aa%d8%b4%d9%88%d9%8a%d9%82/' },
-                    { type_name: 'SelectOption', name: 'جوسي', value: 'anime-genre/%d8%ac%d9%88%d8%b3%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'حريم', value: 'anime-genre/%d8%ad%d8%b1%d9%8a%d9%85/' },
-                    { type_name: 'SelectOption', name: 'خارق للطبيعة', value: 'anime-genre/%d8%ae%d8%a7%d8%b1%d9%82-%d9%84%d9%84%d8%b7%d8%a8%d9%8a%d8%b9%d8%a9/' },
-                    { type_name: 'SelectOption', name: 'خيال', value: 'anime-genre/%d8%ae%d9%8a%d8%a7%d9%84/' },
-                    { type_name: 'SelectOption', name: 'خيال علمي', value: 'anime-genre/%d8%ae%d9%8a%d8%a7%d9%84-%d8%b9%d9%84%d9%85%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'دراما', value: 'anime-genre/%d8%af%d8%b1%d8%a7%d9%85%d8%a7/' },
-                    { type_name: 'SelectOption', name: 'رعب', value: 'anime-genre/%d8%b1%d8%b9%d8%a8/' },
-                    { type_name: 'SelectOption', name: 'رومانسي', value: 'anime-genre/%d8%b1%d9%88%d9%85%d8%a7%d9%86%d8%b3%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'رياضي', value: 'anime-genre/%d8%b1%d9%8a%d8%a7%d8%b6%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'ساخر', value: 'anime-genre/%d8%b3%d8%a7%d8%ae%d8%b1/' },
-                    { type_name: 'SelectOption', name: 'ساموراي', value: 'anime-genre/%d8%b3%d8%a7%d9%85%d9%88%d8%b1%d8%a7%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'سحر', value: 'anime-genre/%d8%b3%d8%ad%d8%b1/' },
-                    { type_name: 'SelectOption', name: 'سينين', value: 'anime-genre/%d8%b3%d9%8a%d9%86%d9%8a%d9%86/' },
-                    { type_name: 'SelectOption', name: 'شريحة من الحياة', value: 'anime-genre/%d8%b4%d8%b1%d9%8a%d8%ad%d8%a9-%d9%85%d9%86-%d8%a7%d9%84%d8%ad%d9%8a%d8%a7%d8%a9/' },
-                    { type_name: 'SelectOption', name: 'شوجو', value: 'anime-genre/%d8%b4%d9%88%d8%ac%d9%88/' },
-                    { type_name: 'SelectOption', name: 'شوجو آي', value: 'anime-genre/%d8%b4%d9%88%d8%ac%d9%88-%d8%a2%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'شونين', value: 'anime-genre/%d8%b4%d9%88%d9%86%d9%8a%d9%86/' },
-                    { type_name: 'SelectOption', name: 'شياطين', value: 'anime-genre/%d8%b4%d9%8a%d8%a7%d8%b7%d9%8a%d9%86/' },
-                    { type_name: 'SelectOption', name: 'عسكري', value: 'anime-genre/%d8%b9%d8%b3%d9%83%d8%b1%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'غموض', value: 'anime-genre/%d8%ba%d9%85%d9%88%d8%b6/' },
-                    { type_name: 'SelectOption', name: 'فضاء', value: 'anime-genre/%d9%81%d8%b6%d8%a7%d8%a1/' },
-                    { type_name: 'SelectOption', name: 'فنون قتالية', value: 'anime-genre/%d9%81%d9%86%d9%88%d9%86-%d9%82%d8%aa%d8%a7%d9%84%d9%8a%d8%a9/' },
-                    { type_name: 'SelectOption', name: 'قوة خارقة', value: 'anime-genre/%d9%82%d9%88%d8%a9-%d8%ae%d8%a7%d8%b1%d9%82%d8%a9/' },
-                    { type_name: 'SelectOption', name: 'كوميدي', value: 'anime-genre/%d9%83%d9%88%d9%85%d9%8a%d8%af%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'لعبة', value: 'anime-genre/%d9%84%d8%b9%d8%a8%d8%a9/' },
-                    { type_name: 'SelectOption', name: 'مدرسي', value: 'anime-genre/%d9%85%d8%af%d8%b1%d8%b3%d9%8a/' },
-                    { type_name: 'SelectOption', name: 'مصاصي دماء', value: 'anime-genre/%d9%85%d8%b5%d8%a7%d8%b5%d9%8a-%d8%af%d9%85%d8%a7%d8%a1/' },
-                    { type_name: 'SelectOption', name: 'مغامرات', value: 'anime-genre/%d9%85%d8%ba%d8%a7%d9%85%d8%b1%d8%a7%d8%aa/' },
-                    { type_name: 'SelectOption', name: 'موسيقى', value: 'anime-genre/%d9%85%d9%88%d8%b3%d9%8a%d9%82%d9%89/' },
-                    { type_name: 'SelectOption', name: 'ميكا', value: 'anime-genre/%d9%85%d9%8a%d9%83%d8%a7/' },
-                    { type_name: 'SelectOption', name: 'نفسي', value: 'anime-genre/%d9%86%d9%81%d8%b3%d9%8a/' }
-                ]
-            },
-            {
-                type_name: 'SelectFilter',
-                name: 'حالة الأنمي',
-                type: 'status',
-                state: 0,
-                values: [
-                    { type_name: 'SelectOption', name: 'الكل', value: '' },
-                    { type_name: 'SelectOption', name: 'مكتمل', value: 'anime-status/%d9%85%d9%83%d8%aa%d9%85%d9%84/' },
-                    { type_name: 'SelectOption', name: 'يعرض الان', value: 'anime-status/%d9%8a%d8%b9%d8%b1%d8%b6-%d8%a7%d9%84%d8%a7%d9%86/' }
-                ]
-            },
-            {
-                type_name: 'SelectFilter',
-                name: 'النوع',
-                type: 'type',
-                state: 0,
-                values: [
-                    { type_name: 'SelectOption', name: 'الكل', value: '' },
-                    { type_name: 'SelectOption', name: 'TV', value: 'anime-type/tv/' },
-                    { type_name: 'SelectOption', name: 'Movie', value: 'anime-type/movie/' },
-                    { type_name: 'SelectOption', name: 'OVA', value: 'anime-type/ova/' },
-                    { type_name: 'SelectOption', name: 'ONA', value: 'anime-type/ona/' },
-                    { type_name: 'SelectOption', name: 'Special', value: 'anime-type/special/' }
+                    { type_name: "SelectOption", name: "قائمة الأنمي", value: "browse" },
+                    { type_name: "SelectOption", name: "الأفلام", value: "movies" }
                 ]
             }
         ];
