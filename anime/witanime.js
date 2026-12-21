@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.36",
+    "version": "0.0.37",
     "pkgPath": "",
-    "notes": "Remove clearTimeout call unsupported by AnymeX QuickJS runtime",
+    "notes": "Prefer referer-free hls2 over hls3, broaden redirect URL detection, and add optional Debug Mode preference",
     "preferences": [
         {
             "key": "pref_quality",
@@ -23,6 +23,13 @@ const mangayomiSources = [{
             "type": "List",
             "list": ["Any Server", "Videa", "Mp4Upload", "Hgcloud", "Ok.ru", "Dailymotion", "Yonaplay", "Dood", "Streamtape"],
             "value": "Any Server"
+        },
+        {
+            "key": "pref_debug",
+            "name": "Debug Mode",
+            "type": "List",
+            "list": ["Off", "On"],
+            "value": "Off"
         }
     ]
 }];
@@ -90,8 +97,35 @@ class DefaultExtension extends MProvider {
     getResUrl(res) {
         if (!res) return "";
         if (res.request && res.request.url) return String(res.request.url);
+        if (res.request && res.request.uri) return String(res.request.uri);
+        if (res.realUri) return String(res.realUri);
+        if (res.finalUrl) return String(res.finalUrl);
+        if (res.redirectUrl) return String(res.redirectUrl);
         if (res.url) return String(res.url);
+        if (Array.isArray(res.redirects) && res.redirects.length > 0) {
+            const last = res.redirects[res.redirects.length - 1];
+            if (last && last.location) return String(last.location);
+            if (typeof last === "string") return last;
+        }
         return "";
+    }
+
+    makeNoRedirClient(useDart) {
+        const optsList = useDart
+            ? [
+                { "useDartHttpClient": true, "followRedirects": false, "maxRedirects": 0 },
+                { "useDartHttpClient": true, "followRedirects": false }
+            ]
+            : [
+                { "followRedirects": false, "maxRedirects": 0 },
+                { "followRedirects": false }
+            ];
+        for (let i = 0; i < optsList.length; i++) {
+            try {
+                return new Client(optsList[i]);
+            } catch (e) {}
+        }
+        return null;
     }
 
     sleep(ms) {
@@ -129,7 +163,7 @@ class DefaultExtension extends MProvider {
     diagRow(msg) {
         return {
             url: `${this.baseUrl}/debug.mp4`,
-            quality: `[v36] ${msg}`,
+            quality: `[v37] ${msg}`,
             originalUrl: `${this.baseUrl}/debug.mp4`,
             headers: { "User-Agent": this.ua }
         };
@@ -450,19 +484,13 @@ class DefaultExtension extends MProvider {
 
             const trySession = async (useDart) => {
                 const mode = useDart ? "dart" : "rhttp";
-                let client, noRedir;
+                let client;
                 try {
                     client = useDart ? new Client({ "useDartHttpClient": true }) : new Client();
                 } catch (e) {
                     return { ok: false, note: `ctor(${mode}):${String(e).substring(0, 60)}` };
                 }
-                try {
-                    noRedir = useDart
-                        ? new Client({ "useDartHttpClient": true, "followRedirects": false })
-                        : new Client({ "followRedirects": false });
-                } catch (e) {
-                    noRedir = client;
-                }
+                const noRedir = this.makeNoRedirClient(useDart) || client;
 
                 const cookies = {};
                 const watchHdrs = this.baseHeaders(`${this.baseUrl}/`);
@@ -555,12 +583,7 @@ class DefaultExtension extends MProvider {
                 return diag.map((d) => this.diagRow(d));
             }
 
-            let dartNoRedir = null;
-            try {
-                dartNoRedir = new Client({ "useDartHttpClient": true, "followRedirects": false });
-            } catch (e) {
-                dartNoRedir = null;
-            }
+            const dartNoRedir = this.makeNoRedirClient(true);
 
             let data;
             try { data = JSON.parse(sess.body); } catch (e) {
@@ -570,11 +593,12 @@ class DefaultExtension extends MProvider {
                 data = data.data;
             }
 
-            let prefQ = "FHD", prefS = "Any Server";
+            let prefQ = "FHD", prefS = "Any Server", debugOn = false;
             try {
                 const p = new SharedPreferences();
                 prefQ = p.get("pref_quality") || "FHD";
                 prefS = p.get("pref_server") || "Any Server";
+                debugOn = String(p.get("pref_debug") || "Off").toLowerCase() === "on";
             } catch (e) {}
 
             const bestByServer = {};
@@ -724,11 +748,12 @@ class DefaultExtension extends MProvider {
                     sess.postBody
                 );
                 if (uCall.ok && uCall.res.statusCode === 429) {
+                    diag.push(`${item.displayName}: u=429 (stopped)`);
                     hitRateLimit = true;
                     break;
                 }
                 if (!uCall.ok || (uCall.res.statusCode !== 200 && uCall.res.statusCode !== 204)) {
-                    diag.push(`${item.label}: u=${uCall.ok ? uCall.res.statusCode : uCall.error}`);
+                    diag.push(`${item.displayName}: u=${uCall.ok ? uCall.res.statusCode : uCall.error}`);
                     continue;
                 }
                 this.extractCookies(uCall.res.headers, sess.cookies);
@@ -749,29 +774,46 @@ class DefaultExtension extends MProvider {
                 );
 
                 let gCall = null;
+                let dNote = "skip";
+                let rNote = "-";
                 if (dartNoRedir) {
-                    gCall = await this.safeGet(dartNoRedir, gUrl, gHdrs);
-                    if (gCall.ok && gCall.res.statusCode === 429) {
+                    const dCall = await this.safeGet(dartNoRedir, gUrl, gHdrs);
+                    if (dCall.ok && dCall.res.statusCode === 429) {
+                        diag.push(`${item.displayName}: d=429 (stopped)`);
                         hitRateLimit = true;
                         break;
                     }
-                    if (!isOkGate(gCall)) gCall = null;
+                    dNote = dCall.ok
+                        ? `${dCall.res.statusCode}/${this.getHost(this.getHeader(dCall.res.headers, "location")) || "noLoc"}`
+                        : `err:${dCall.error.substring(0, 25)}`;
+                    if (isOkGate(dCall)) gCall = dCall;
                 }
                 if (!gCall) {
-                    gCall = await this.safeGet(sess.noRedir, gUrl, gHdrs);
-                    if (gCall.ok && gCall.res.statusCode === 429) {
+                    const rCall = await this.safeGet(sess.noRedir, gUrl, gHdrs);
+                    if (rCall.ok && rCall.res.statusCode === 429) {
+                        diag.push(`${item.displayName}: d=${dNote} r=429 (stopped)`);
                         hitRateLimit = true;
                         break;
                     }
-                    if (!gCall.ok && sess.noRedir !== sess.client) {
-                        gCall = await this.safeGet(sess.client, gUrl, gHdrs);
-                        if (gCall.ok && gCall.res.statusCode === 429) {
+                    rNote = rCall.ok
+                        ? `${rCall.res.statusCode}/${this.getHost(this.getHeader(rCall.res.headers, "location")) || "noLoc"}`
+                        : `err:${rCall.error.substring(0, 25)}`;
+                    if (rCall.ok) {
+                        gCall = rCall;
+                    } else if (sess.noRedir !== sess.client) {
+                        const fCall = await this.safeGet(sess.client, gUrl, gHdrs);
+                        if (fCall.ok && fCall.res.statusCode === 429) {
+                            diag.push(`${item.displayName}: d=${dNote} f=429`);
                             hitRateLimit = true;
                             break;
                         }
+                        if (fCall.ok) gCall = fCall;
                     }
                 }
-                if (!gCall.ok) { diag.push(`${item.label}: gErr=${gCall.error}`); continue; }
+                if (!gCall || !gCall.ok) {
+                    diag.push(`${item.displayName}: d=${dNote} r=${rNote}`);
+                    continue;
+                }
 
                 const gRes = gCall.res;
                 const loc = this.getHeader(gRes.headers, "location");
@@ -795,12 +837,13 @@ class DefaultExtension extends MProvider {
                     }
                 }
 
-                diag.push(`${item.label}: g=${gRes.statusCode} h=${hosterUrl ? this.getHost(hosterUrl) : "body"}`);
+                const resKeys = Object.keys(gRes || {}).join(",");
                 targets.push({
                     hosterUrl,
                     body: gBody,
                     finalU: finalU || hosterUrl || gUrl,
-                    meta: item
+                    meta: item,
+                    trace: `d=${dNote} r=${rNote} h=${hosterUrl ? this.getHost(hosterUrl) : "none"} len=${gBody.length} k=[${resKeys}]`
                 });
             }
 
@@ -817,6 +860,7 @@ class DefaultExtension extends MProvider {
                     out = await this.extractFromBody(t.body, t.finalU, t.meta.displayName);
                 }
                 const list = Array.isArray(out) ? out : [];
+                diag.push(`${t.meta.displayName}: ${t.trace} ext=${list.length}`);
                 return list.map((v) => {
                     if (!v || !v.url) return null;
                     const explicitRes = this.parseExplicitRes(v.quality);
@@ -897,7 +941,13 @@ class DefaultExtension extends MProvider {
                 return b.rel - a.rel;
             });
 
-            return finalEntries.map((e) => e.video);
+            const outVideos = finalEntries.map((e) => e.video);
+            if (debugOn) {
+                for (let i = 0; i < diag.length && i < 6; i++) {
+                    outVideos.push(this.diagRow(diag[i]));
+                }
+            }
+            return outVideos;
         } catch (err) {
             return [this.diagRow(`FATAL: ${String(err).substring(0, 120)}`)];
         }
@@ -1056,11 +1106,12 @@ class DefaultExtension extends MProvider {
                 const block = p.substring(start, end + 1);
                 try {
                     const obj = JSON.parse(block);
-                    if (obj.hls3) candidates.push(obj.hls3);
+                    // Prefer hls2 (works even if iOS player strips Referer) before hls3/hls4
                     if (obj.hls2) candidates.push(obj.hls2);
+                    if (obj.hls3) candidates.push(obj.hls3);
                     if (obj.hls4) candidates.push(obj.hls4);
                 } catch (e) {
-                    const keys = ["hls3", "hls2", "hls4"];
+                    const keys = ["hls2", "hls3", "hls4"];
                     for (const key of keys) {
                         const rm = block.match(new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`, "i"));
                         if (rm) candidates.push(rm[1]);
@@ -1335,4 +1386,4 @@ class DefaultExtension extends MProvider {
         }];
     }
 }
-// END OF WITANIME v0.0.36
+// END OF WITANIME v0.0.37
