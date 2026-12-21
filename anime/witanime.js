@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.27",
+    "version": "0.0.28",
     "pkgPath": "",
-    "notes": "Safe HTTP wrappers, Dart HTTP fallback, and visible server-list diagnostics",
+    "notes": "Clean compact rewrite for witanime.site with token gate and server diagnostics",
     "preferences": [
         {
             "key": "pref_quality",
@@ -38,35 +38,20 @@ class DefaultExtension extends MProvider {
     }
 
     getHeaders(url) {
-        return {
-            "User-Agent": this.ua,
-            "Referer": `${this.baseUrl}/`
-        };
+        return { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` };
     }
 
     get supportsLatest() {
         return true;
     }
 
-    ensureAbsoluteUrl(url) {
+    absUrl(url) {
         if (!url) return "";
-        const trimmed = String(url).trim();
-        if (
-            !trimmed ||
-            trimmed === "null" ||
-            trimmed === "undefined" ||
-            trimmed === "#" ||
-            trimmed.startsWith("javascript:")
-        ) {
-            return "";
-        }
-        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            return trimmed;
-        }
-        if (trimmed.startsWith("//")) {
-            return "https:" + trimmed;
-        }
-        return this.baseUrl + (trimmed.startsWith("/") ? trimmed : "/" + trimmed);
+        const t = String(url).trim();
+        if (!t || t === "null" || t === "undefined" || t === "#" || t.startsWith("javascript:")) return "";
+        if (t.startsWith("http://") || t.startsWith("https://")) return t;
+        if (t.startsWith("//")) return "https:" + t;
+        return this.baseUrl + (t.startsWith("/") ? t : "/" + t);
     }
 
     getHost(url) {
@@ -85,7 +70,7 @@ class DefaultExtension extends MProvider {
         return "";
     }
 
-    getResponseUrl(res) {
+    getResUrl(res) {
         if (!res) return "";
         if (res.request && res.request.url) return String(res.request.url);
         if (res.url) return String(res.url);
@@ -94,552 +79,700 @@ class DefaultExtension extends MProvider {
 
     async safeGet(client, url, headers) {
         try {
-            const res = await client.get(url, headers);
-            return { ok: true, res };
+            return { ok: true, res: await client.get(url, headers) };
         } catch (e) {
-            return { ok: false, error: String(e).substring(0, 120) };
+            return { ok: false, error: String(e).substring(0, 100) };
         }
     }
 
     async safePost(client, url, headers, body) {
         try {
-            const res = await client.post(url, headers, body);
-            return { ok: true, res };
+            return { ok: true, res: await client.post(url, headers, body) };
         } catch (e) {
-            return { ok: false, error: String(e).substring(0, 120) };
+            return { ok: false, error: String(e).substring(0, 100) };
         }
     }
 
-    makeDiagVideo(label) {
+    diagRow(msg) {
         return {
             url: `${this.baseUrl}/debug.mp4`,
-            quality: `[v27] ${label}`,
+            quality: `[v28] ${msg}`,
             originalUrl: `${this.baseUrl}/debug.mp4`,
             headers: { "User-Agent": this.ua }
         };
     }
 
-    extractCookies(headers, cookieMap) {
+    extractCookies(headers, map) {
         const raw = this.getHeader(headers, "set-cookie");
         if (!raw) return;
         const entries = Array.isArray(raw) ? raw : String(raw).split(/,(?=\s*[A-Za-z0-9_\-]+=)/);
         for (let i = 0; i < entries.length; i++) {
             const pair = String(entries[i]).split(";")[0].trim();
             const eq = pair.indexOf("=");
-            if (eq > 0) {
-                const key = pair.substring(0, eq).trim();
-                const val = pair.substring(eq + 1).trim();
-                cookieMap[key] = val;
-            }
+            if (eq > 0) map[pair.substring(0, eq).trim()] = pair.substring(eq + 1).trim();
         }
     }
 
-    buildCookieHeader(cookieMap) {
+    cookieHeader(map) {
         const parts = [];
-        for (const key in cookieMap) {
-            if (Object.prototype.hasOwnProperty.call(cookieMap, key)) {
-                parts.push(`${key}=${cookieMap[key]}`);
-            }
+        for (const k in map) {
+            if (Object.prototype.hasOwnProperty.call(map, k)) parts.push(`${k}=${map[k]}`);
         }
         return parts.join("; ");
     }
 
-    base64Decode(str) {
+    b64Decode(str) {
         const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         const raw = String(str || "").replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
-        let decoded = "";
-        let buffer = 0;
-        let bits = 0;
+        let out = "", buf = 0, bits = 0;
         for (let i = 0; i < raw.length; i++) {
-            const val = chars.indexOf(raw[i]);
-            if (val === -1) continue;
-            buffer = (buffer << 6) | val;
+            const v = chars.indexOf(raw[i]);
+            if (v === -1) continue;
+            buf = (buf << 6) | v;
             bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                decoded += String.fromCharCode((buffer >> bits) & 0xff);
-            }
+            if (bits >= 8) { bits -= 8; out += String.fromCharCode((buf >> bits) & 0xff); }
         }
-        return decoded;
+        return out;
     }
 
-    base64ToBytes(str) {
+    b64Bytes(str) {
         const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         const raw = String(str || "").replace(/=+$/, "");
         const bytes = [];
-        let buffer = 0;
-        let bits = 0;
+        let buf = 0, bits = 0;
         for (let i = 0; i < raw.length; i++) {
-            const val = chars.indexOf(raw[i]);
-            if (val === -1) continue;
-            buffer = (buffer << 6) | val;
+            const v = chars.indexOf(raw[i]);
+            if (v === -1) continue;
+            buf = (buf << 6) | v;
             bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                bytes.push((buffer >> bits) & 0xff);
-            }
+            if (bits >= 8) { bits -= 8; bytes.push((buf >> bits) & 0xff); }
         }
         return bytes;
     }
 
+    unpackPacker(html) {
+        const m = String(html || "").match(/eval\(function\(p,a,c,k,e,d\)[\s\S]*?return p\}\('([\s\S]*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]*?)'\.split\('\|'\)/);
+        if (!m) return "";
+        let p = m[1];
+        const a = parseInt(m[2], 10);
+        const c = parseInt(m[3], 10);
+        const k = m[4].split("|");
+        const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        const baseN = (num, b) => (num < b ? chars[num] : baseN(Math.floor(num / b), b) + chars[num % b]);
+        for (let i = c - 1; i >= 0; i--) {
+            if (k[i]) p = p.replace(new RegExp("\\b" + baseN(i, a) + "\\b", "g"), () => k[i]);
+        }
+        return p;
+    }
+
     parseCards(doc) {
-        const cards = doc.select("div[data-preview-card] > a[href]");
         const list = [];
-        for (const card of cards) {
+        for (const card of doc.select("div[data-preview-card] > a[href]")) {
             const titleEl = card.selectFirst("h3");
             const imgEl = card.selectFirst("img");
-            const rawLink = card.getHref || card.attr("href") || "";
-            const link = this.ensureAbsoluteUrl(rawLink);
+            const link = this.absUrl(card.getHref || card.attr("href") || "");
             const name = titleEl ? titleEl.text.trim() : "";
-            const imageUrl = imgEl ? this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr("src") || "") : "";
-            if (name && link) {
-                list.push({ name, link, imageUrl });
-            }
+            const imageUrl = imgEl ? this.absUrl(imgEl.getSrc || imgEl.attr("src") || "") : "";
+            if (name && link) list.push({ name, link, imageUrl });
         }
         return list;
     }
 
-    hasNextBrowsePage(doc, html) {
-        if (doc.selectFirst('a[rel="next"]') !== null) return true;
-        return /wire:click=["']nextPage["'](?![^>]*disabled)/i.test(html || "");
-    }
-
-    // ============================== Popular / Browse ===============================
     async getPopular(page) {
         return await this.browse(page, []);
     }
 
     async browse(page, filters) {
         let listing = "browse";
-        const queryParts = [];
-
-        if (filters && filters.length > 0) {
-            for (const filter of filters) {
-                if (!filter || filter.state <= 0 || !filter.values || !filter.values[filter.state]) continue;
-                const val = filter.values[filter.state].value;
-                if (!val) continue;
-                if (filter.type === "listing" && val === "movies") {
-                    listing = "movies";
-                } else if (filter.type && filter.type !== "listing") {
-                    queryParts.push(`${encodeURIComponent(filter.type)}=${encodeURIComponent(val)}`);
-                }
-            }
+        if (filters && filters.length > 0 && filters[0].state > 0 && filters[0].values && filters[0].values[filters[0].state]) {
+            if (filters[0].values[filters[0].state].value === "movies") listing = "movies";
         }
-
-        let url = `${this.baseUrl}/${listing}/page/${page}`;
-        if (queryParts.length > 0) {
-            url += "?" + queryParts.join("&");
-        }
-
-        const client = new Client();
-        const res = await client.get(url, this.getHeaders(url));
-        if (res.statusCode !== 200) {
-            throw new Error(`Browse HTTP ${res.statusCode} at ${url}`);
-        }
-
+        const url = `${this.baseUrl}/${listing}/page/${page}`;
+        const res = await new Client().get(url, this.getHeaders(url));
+        if (res.statusCode !== 200) throw new Error(`Browse HTTP ${res.statusCode} at ${url}`);
         const doc = new Document(res.body);
-        return {
-            list: this.parseCards(doc),
-            hasNextPage: this.hasNextBrowsePage(doc, res.body)
-        };
+        const hasNextPage = doc.selectFirst('a[rel="next"]') !== null ||
+            (res.body.includes('wire:click="nextPage"') && !res.body.includes('wire:click="nextPage" disabled'));
+        return { list: this.parseCards(doc), hasNextPage };
     }
 
-    // =============================== Latest ===============================
     async getLatestUpdates(page) {
-        const client = new Client();
         const url = `${this.baseUrl}/new-episodes?page=${page}`;
-        const res = await client.get(url, {
+        const res = await new Client().get(url, {
             "User-Agent": this.ua,
             "Referer": `${this.baseUrl}/`,
             "Accept": "application/json"
         });
-        if (res.statusCode !== 200) {
-            throw new Error(`Latest HTTP ${res.statusCode} at ${url}`);
-        }
-
+        if (res.statusCode !== 200) throw new Error(`Latest HTTP ${res.statusCode} at ${url}`);
         const data = JSON.parse(res.body);
         const doc = new Document(data.html || "");
-        const elements = doc.select('a[href*="/watch/"]');
         const list = [];
         const seen = {};
-
-        for (const el of elements) {
-            const rawHref = el.getHref || el.attr("href") || "";
-            const absHref = this.ensureAbsoluteUrl(rawHref);
-            const pathMatch = absHref.match(/\/watch\/([^\/\?#]+)(?:\/([^\/\?#]+))?/);
-            if (!pathMatch) continue;
-
-            const link = pathMatch[1] === "movie" && pathMatch[2]
-                ? `${this.baseUrl}/movie/${pathMatch[2]}`
-                : `${this.baseUrl}/anime/${pathMatch[1]}`;
-
+        for (const el of doc.select('a[href*="/watch/"]')) {
+            const abs = this.absUrl(el.getHref || el.attr("href") || "");
+            const m = abs.match(/\/watch\/([^\/\?#]+)(?:\/([^\/\?#]+))?/);
+            if (!m) continue;
+            const link = (m[1] === "movie" && m[2]) ? `${this.baseUrl}/movie/${m[2]}` : `${this.baseUrl}/anime/${m[1]}`;
             if (seen[link]) continue;
             seen[link] = true;
-
             const titleEl = el.selectFirst("h3");
             const imgEl = el.selectFirst("img");
             const name = titleEl ? titleEl.text.trim() : "";
-            const imageUrl = imgEl ? this.ensureAbsoluteUrl(imgEl.getSrc || imgEl.attr("src") || "") : "";
-            if (name && link) {
-                list.push({ name, link, imageUrl });
-            }
+            const imageUrl = imgEl ? this.absUrl(imgEl.getSrc || imgEl.attr("src") || "") : "";
+            if (name && link) list.push({ name, link, imageUrl });
         }
-
-        return {
-            list,
-            hasNextPage: Boolean(data.hasOlder)
-        };
+        return { list, hasNextPage: Boolean(data.hasOlder) };
     }
 
-    // =============================== Search ===============================
     async search(query, page, filters) {
         const q = String(query || "").trim();
-        if (!q) {
-            return await this.browse(page, filters);
-        }
-
-        const client = new Client();
+        if (!q) return await this.browse(page, filters);
         const url = `${this.baseUrl}/search?q=${encodeURIComponent(q)}`;
-        const res = await client.get(url, this.getHeaders(url));
-        if (res.statusCode !== 200) {
-            throw new Error(`Search HTTP ${res.statusCode} at ${url}`);
-        }
-
-        const doc = new Document(res.body);
-        return {
-            list: this.parseCards(doc),
-            hasNextPage: false
-        };
+        const res = await new Client().get(url, this.getHeaders(url));
+        if (res.statusCode !== 200) throw new Error(`Search HTTP ${res.statusCode} at ${url}`);
+        return { list: this.parseCards(new Document(res.body)), hasNextPage: false };
     }
 
-    // =========================== Anime Details & Episodes ============================
     async getDetail(url) {
-        const targetUrl = this.ensureAbsoluteUrl(url);
-        if (!targetUrl) {
-            throw new Error(`Invalid detail URL: "${url}"`);
-        }
-
-        const client = new Client();
-        const res = await client.get(targetUrl, this.getHeaders(targetUrl));
-        if (res.statusCode !== 200) {
-            throw new Error(`Detail HTTP ${res.statusCode} at ${targetUrl}`);
-        }
+        const targetUrl = this.absUrl(url);
+        if (!targetUrl) throw new Error(`Invalid detail URL: "${url}"`);
+        const res = await new Client().get(targetUrl, this.getHeaders(targetUrl));
+        if (res.statusCode !== 200) throw new Error(`Detail HTTP ${res.statusCode} at ${targetUrl}`);
 
         const html = res.body;
         const doc = new Document(html);
         const isMovie = targetUrl.includes("/movie/");
-
         const titleEl = doc.selectFirst("h1");
         let name = titleEl ? titleEl.text.trim() : "";
-
         const posterEl = doc.selectFirst('img[src*="/posters/"]');
         const ogImgEl = doc.selectFirst('meta[property="og:image"]');
         let imageUrl = posterEl
-            ? this.ensureAbsoluteUrl(posterEl.getSrc || posterEl.attr("src") || "")
-            : (ogImgEl ? this.ensureAbsoluteUrl(ogImgEl.attr("content") || "") : "");
-
+            ? this.absUrl(posterEl.getSrc || posterEl.attr("src") || "")
+            : (ogImgEl ? this.absUrl(ogImgEl.attr("content") || "") : "");
         const descEl = doc.selectFirst("p.leading-relaxed");
         let description = descEl ? descEl.text.trim() : "";
 
         const genres = [];
-        const genreEls = doc.select("span.rounded-full");
-        for (const el of genreEls) {
+        for (const el of doc.select("span.rounded-full")) {
             const g = el.text.trim();
-            if (g && !/\d+\s*حلقة/.test(g) && genres.indexOf(g) === -1) {
-                genres.push(g);
-            }
+            if (g && !/\d+\s*حلقة/.test(g) && genres.indexOf(g) === -1) genres.push(g);
         }
 
-        const ldMatches = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
-        for (const block of ldMatches) {
-            const inner = block.replace(/<script[^>]*>/i, "").replace(/<\/script>/i, "").trim();
-            try {
-                const ld = JSON.parse(inner);
-                if (ld["@type"] === "TVSeries" || ld["@type"] === "Movie") {
-                    if (!name && ld.name) name = ld.name;
-                    if (!description && ld.description) description = ld.description;
-                    if (!imageUrl && ld.image) imageUrl = this.ensureAbsoluteUrl(ld.image);
-                    if (genres.length === 0 && Array.isArray(ld.genre)) {
-                        for (const g of ld.genre) genres.push(String(g));
-                    }
-                }
-            } catch (e) {}
-        }
-
-        let status = 5;
-        if (isMovie) {
-            status = 1;
-        } else {
-            const statusBadges = doc.select("span.bg-neutral-800");
-            for (const badge of statusBadges) {
-                const text = badge.text.trim();
-                if (text.includes("مستمر") || text.includes("يعرض")) {
-                    status = 0;
-                    break;
-                }
-                if (text.includes("مكتمل")) {
-                    status = 1;
-                    break;
-                }
+        let status = isMovie ? 1 : 5;
+        if (!isMovie) {
+            for (const badge of doc.select("span.bg-neutral-800")) {
+                const txt = badge.text.trim();
+                if (txt.includes("مستمر") || txt.includes("يعرض")) { status = 0; break; }
+                if (txt.includes("مكتمل")) { status = 1; break; }
             }
         }
 
         const chapters = [];
-        const episodeListEl = doc.selectFirst("div[data-episode-list]");
-        if (episodeListEl) {
-            const epLinks = episodeListEl.select('a[href*="/watch/"]');
-            const seenEp = {};
-            for (const el of epLinks) {
-                const epUrl = this.ensureAbsoluteUrl(el.getHref || el.attr("href") || "");
-                if (!epUrl || seenEp[epUrl]) continue;
-                seenEp[epUrl] = true;
-
-                const numMatch = epUrl.match(/\/([^\/\?#]+)$/);
-                const num = numMatch ? numMatch[1] : "";
-                const isFiller = el.text.includes("فيلر");
-                chapters.push({
-                    name: isFiller ? `الحلقة ${num} (فيلر)` : `الحلقة ${num}`,
-                    url: epUrl
-                });
+        const epBox = doc.selectFirst("div[data-episode-list]");
+        if (epBox) {
+            const seen = {};
+            for (const el of epBox.select('a[href*="/watch/"]')) {
+                const epUrl = this.absUrl(el.getHref || el.attr("href") || "");
+                if (!epUrl || seen[epUrl]) continue;
+                seen[epUrl] = true;
+                const num = (epUrl.match(/\/([^\/\?#]+)$/) || ["", ""])[1];
+                chapters.push({ name: el.text.includes("فيلر") ? `الحلقة ${num} (فيلر)` : `الحلقة ${num}`, url: epUrl });
             }
         }
-
         if (chapters.length === 0) {
-            const movieEl = doc.selectFirst('a[href*="/watch/movie/"]');
-            if (movieEl) {
-                const movieUrl = this.ensureAbsoluteUrl(movieEl.getHref || movieEl.attr("href") || "");
-                if (movieUrl) {
-                    chapters.push({ name: "فيلم", url: movieUrl });
-                }
+            const mov = doc.selectFirst('a[href*="/watch/movie/"]');
+            if (mov) {
+                const movUrl = this.absUrl(mov.getHref || mov.attr("href") || "");
+                if (movUrl) chapters.push({ name: "فيلم", url: movUrl });
             }
         }
-
         chapters.reverse();
 
-        return {
-            name,
-            link: targetUrl,
-            imageUrl,
-            description,
-            genre: genres,
-            status,
-            chapters
-        };
+        return { name, link: targetUrl, imageUrl, description, genre: genres, status, chapters };
     }
 
-    // ============================ Video Links =============================
     async getVideoList(url) {
         const diag = [];
         try {
-            const watchUrl = this.ensureAbsoluteUrl(url);
-            if (!watchUrl) {
-                return [this.makeDiagVideo(`Bad URL: ${url}`)];
-            }
+            const watchUrl = this.absUrl(url);
+            if (!watchUrl) return [this.diagRow(`Bad URL: ${url}`)];
 
-            // Try default client first, then Dart HTTP client if /sources fails
             const trySession = async (useDart) => {
-                let activeClient;
-                let noRedirectClient;
+                const label = useDart ? "dart" : "rhttp";
+                let client, noRedir;
                 try {
-                    activeClient = useDart ? new Client({ "useDartHttpClient": true }) : new Client();
+                    client = useDart ? new Client({ "useDartHttpClient": true }) : new Client();
                 } catch (e) {
-                    return { ok: false, note: `ctor(${useDart ? "dart" : "rhttp"}):${String(e).substring(0, 60)}` };
+                    return { ok: false, note: `ctor(${label}):${String(e).substring(0, 60)}` };
                 }
                 try {
-                    noRedirectClient = useDart
+                    noRedir = useDart
                         ? new Client({ "useDartHttpClient": true, "followRedirects": false })
                         : new Client({ "followRedirects": false });
                 } catch (e) {
-                    noRedirectClient = activeClient;
+                    noRedir = client;
                 }
 
-                const cookieMap = {};
-                const wCall = await this.safeGet(activeClient, watchUrl, this.getHeaders(watchUrl));
-                if (!wCall.ok) {
-                    return { ok: false, note: `watchErr(${useDart ? "dart" : "rhttp"}):${wCall.error}` };
-                }
-                if (wCall.res.statusCode !== 200) {
-                    return { ok: false, note: `watchHTTP=${wCall.res.statusCode}(${useDart ? "dart" : "rhttp"})` };
-                }
+                const cookies = {};
+                const wCall = await this.safeGet(client, watchUrl, this.getHeaders(watchUrl));
+                if (!wCall.ok) return { ok: false, note: `watchErr(${label}):${wCall.error}` };
+                if (wCall.res.statusCode !== 200) return { ok: false, note: `watchHTTP=${wCall.res.statusCode}(${label})` };
+                this.extractCookies(wCall.res.headers, cookies);
 
-                this.extractCookies(wCall.res.headers, cookieMap);
                 const html = wCall.res.body || "";
-                const doc = new Document(html);
-                const csrfEl = doc.selectFirst('meta[name="csrf-token"]');
-                const csrfToken = csrfEl ? csrfEl.attr("content") : "";
-                if (!csrfToken) {
-                    return { ok: false, note: `noCSRF(${useDart ? "dart" : "rhttp"}) len=${html.length}` };
-                }
+                const csrfEl = new Document(html).selectFirst('meta[name="csrf-token"]');
+                const csrf = csrfEl ? csrfEl.attr("content") : "";
+                if (!csrf) return { ok: false, note: `noCSRF(${label})` };
 
-                const sourcesMatch = html.match(/sourcesUrl:\s*'([^']+)'/);
-                const fallbackPath = watchUrl.replace(this.baseUrl, "").replace(/\/+$/, "") + "/sources";
-                const sourcesPath = sourcesMatch ? sourcesMatch[1].replace(/\\\//g, "/") : fallbackPath;
-                const sourcesUrl = this.ensureAbsoluteUrl(sourcesPath);
+                const sm = html.match(/sourcesUrl:\s*'([^']+)'/);
+                const fallback = watchUrl.replace(this.baseUrl, "").replace(/\/+$/, "") + "/sources";
+                const sourcesUrl = this.absUrl(sm ? sm[1].replace(/\\\//g, "/") : fallback);
 
-                const makeAjaxHeaders = (withManualCookie) => {
-                    const hdrs = {
+                const ajaxHeaders = (manual) => {
+                    const h = {
                         "User-Agent": this.ua,
                         "Accept": "application/json",
                         "Referer": watchUrl,
                         "Origin": this.baseUrl,
-                        "X-CSRF-TOKEN": csrfToken,
+                        "X-CSRF-TOKEN": csrf,
                         "X-Requested-With": "XMLHttpRequest"
                     };
-                    if (withManualCookie) {
-                        const ck = this.buildCookieHeader(cookieMap);
-                        if (ck) hdrs["Cookie"] = ck;
-                        if (cookieMap["XSRF-TOKEN"]) {
-                            try {
-                                hdrs["X-XSRF-TOKEN"] = decodeURIComponent(cookieMap["XSRF-TOKEN"]);
-                            } catch (e) {}
+                    if (manual) {
+                        const ck = this.cookieHeader(cookies);
+                        if (ck) h["Cookie"] = ck;
+                        if (cookies["XSRF-TOKEN"]) {
+                            try { h["X-XSRF-TOKEN"] = decodeURIComponent(cookies["XSRF-TOKEN"]); } catch (e) {}
                         }
                     }
-                    return hdrs;
+                    return h;
                 };
 
-                const cookieCount = Object.keys(cookieMap).length;
                 const attempts = [
                     { manual: false, body: "" },
                     { manual: true, body: "" },
                     { manual: true, body: {} },
                     { manual: false, body: {} }
                 ];
-
-                let sourcesRes = null;
-                let useManualCookie = false;
-                let postBody = "";
-                const postNotes = [];
-
-                for (const att of attempts) {
-                    const pCall = await this.safePost(activeClient, sourcesUrl, makeAjaxHeaders(att.manual), att.body);
-                    if (pCall.ok && pCall.res.statusCode === 200) {
-                        sourcesRes = pCall.res;
-                        useManualCookie = att.manual;
-                        postBody = att.body;
+                let sRes = null, useManual = false, postBody = "";
+                const errs = [];
+                for (const a of attempts) {
+                    const p = await this.safePost(client, sourcesUrl, ajaxHeaders(a.manual), a.body);
+                    if (p.ok && p.res.statusCode === 200) {
+                        sRes = p.res;
+                        useManual = a.manual;
+                        postBody = a.body;
                         break;
                     }
-                    const code = pCall.ok ? `HTTP${pCall.res.statusCode}` : pCall.error;
-                    postNotes.push(`${att.manual ? "M" : "N"}/${typeof att.body === "string" ? "s" : "o"}=${code}`);
+                    errs.push(`${a.manual ? "M" : "N"}=${p.ok ? p.res.statusCode : p.error}`);
                 }
+                if (!sRes) return { ok: false, note: `srcFail(${label},ck=${Object.keys(cookies).length}):${errs.join(",")}` };
 
-                if (!sourcesRes) {
-                    return {
-                        ok: false,
-                        note: `srcFail(${useDart ? "dart" : "rhttp"},ck=${cookieCount}): ${postNotes.join(",")}`
-                    };
-                }
-
-                this.extractCookies(sourcesRes.headers, cookieMap);
-                return {
-                    ok: true,
-                    mode: useDart ? "dart" : "rhttp",
-                    activeClient,
-                    noRedirectClient,
-                    cookieMap,
-                    useManualCookie,
-                    postBody,
-                    makeAjaxHeaders,
-                    sourcesBody: sourcesRes.body || ""
-                };
+                this.extractCookies(sRes.headers, cookies);
+                return { ok: true, mode: label, client, noRedir, cookies, useManual, postBody, ajaxHeaders, body: sRes.body || "" };
             };
 
-            let session = await trySession(false);
-            if (!session.ok) {
-                diag.push(session.note);
-                session = await trySession(true);
-            }
-            if (!session.ok) {
-                diag.push(session.note);
-                return diag.map((d) => this.makeDiagVideo(d));
-            }
+            let sess = await trySession(false);
+            if (!sess.ok) { diag.push(sess.note); sess = await trySession(true); }
+            if (!sess.ok) { diag.push(sess.note); return diag.map((d) => this.diagRow(d)); }
 
-            let sourcesData;
-            try {
-                sourcesData = JSON.parse(session.sourcesBody);
-            } catch (e) {
-                return [this.makeDiagVideo(`nonJSON(${session.mode}): ${session.sourcesBody.substring(0, 80)}`)];
+            let data;
+            try { data = JSON.parse(sess.body); } catch (e) {
+                return [this.diagRow(`nonJSON(${sess.mode}): ${sess.body.substring(0, 80)}`)];
             }
-            if (sourcesData && sourcesData.data && !sourcesData.streams && !sourcesData.files) {
-                sourcesData = sourcesData.data;
-            }
+            if (data && data.data && !data.streams && !data.files) data = data.data;
 
-            let preferredQuality = "FHD";
-            let preferredServer = "Any Server";
+            let prefQ = "FHD", prefS = "Any Server";
             try {
-                const preferences = new SharedPreferences();
-                preferredQuality = preferences.get("pref_quality") || "FHD";
-                preferredServer = preferences.get("pref_server") || "Any Server";
+                const p = new SharedPreferences();
+                prefQ = p.get("pref_quality") || "FHD";
+                prefS = p.get("pref_server") || "Any Server";
             } catch (e) {}
 
-            const qualityRankMap = { "4K": 2160, "FHD": 1080, "HD": 720, "SD": 480 };
-            const tokenRegex = /^[a-f0-9]{64}$/;
-            const candidates = [];
-
-            const collectGroup = (groupObj, isDownload) => {
-                if (!groupObj || typeof groupObj !== "object") return;
-                for (const quality in groupObj) {
-                    if (!Object.prototype.hasOwnProperty.call(groupObj, quality)) continue;
-                    const list = groupObj[quality];
-                    if (!Array.isArray(list)) continue;
-                    for (const src of list) {
-                        if (!src || !src.token || !tokenRegex.test(src.token)) continue;
-                        const rawLabel = String(src.label || "Server");
-                        const capLabel = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
-                        let display = (isDownload ? "تحميل: " : "") + capLabel;
-                        if (src.version === "dub") display += " (مدبلج)";
-                        if (src.lang && src.lang !== "jp") display += ` [${String(src.lang).toUpperCase()}]`;
-
-                        let priority = qualityRankMap[quality] || 0;
-                        if (preferredQuality !== "Auto" && quality.toUpperCase() === preferredQuality.toUpperCase()) {
-                            priority += 10000;
-                        }
-                        if (preferredServer !== "Any Server" && display.toLowerCase().includes(preferredServer.toLowerCase())) {
-                            priority += 5000;
-                        }
-                        if (!isDownload) priority += 1000;
-
-                        candidates.push({
-                            token: src.token,
-                            download: isDownload,
-                            quality,
-                            label: `${display} - ${quality}`,
-                            priority
-                        });
+            const qRank = { "4K": 2160, "FHD": 1080, "HD": 720, "SD": 480 };
+            const tokRe = /^[a-f0-9]{64}$/;
+            const cands = [];
+            const collect = (group, isDl) => {
+                if (!group || typeof group !== "object") return;
+                for (const q in group) {
+                    if (!Array.isArray(group[q])) continue;
+                    for (const s of group[q]) {
+                        if (!s || !s.token || !tokRe.test(s.token)) continue;
+                        const raw = String(s.label || "Server");
+                        let name = (isDl ? "تحميل: " : "") + raw.charAt(0).toUpperCase() + raw.slice(1);
+                        if (s.version === "dub") name += " (مدبلج)";
+                        if (s.lang && s.lang !== "jp") name += ` [${String(s.lang).toUpperCase()}]`;
+                        let prio = (qRank[q] || 0) + (isDl ? 0 : 1000);
+                        if (prefQ !== "Auto" && q.toUpperCase() === prefQ.toUpperCase()) prio += 10000;
+                        if (prefS !== "Any Server" && name.toLowerCase().includes(prefS.toLowerCase())) prio += 5000;
+                        cands.push({ token: s.token, download: isDl, label: `${name} - ${q}`, prio });
                     }
                 }
             };
+            collect(data.streams, false);
+            collect(data.files, true);
+            if (cands.length === 0) return [this.diagRow(`0 tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`)];
 
-            collectGroup(sourcesData.streams, false);
-            collectGroup(sourcesData.files, true);
+            cands.sort((a, b) => b.prio - a.prio);
+            const selected = cands.slice(0, 5);
+            diag.push(`ok(${sess.mode}) cands=${cands.length}`);
 
-            if (candidates.length === 0) {
-                return [this.makeDiagVideo(`0 tokens (${session.mode}) keys=${Object.keys(sourcesData || {}).join(",")}`)];
-            }
-
-            candidates.sort((a, b) => b.priority - a.priority);
-            const selected = candidates.slice(0, 5);
-            diag.push(`ok(${session.mode}) cands=${candidates.length}`);
-
-            const resolvedTargets = [];
+            const targets = [];
             for (const item of selected) {
                 const kind = item.download ? "download" : "stream";
-                const unlockUrl = `${this.baseUrl}/watch/${kind}-source/${item.token}`;
                 const uCall = await this.safePost(
-                    session.activeClient,
-                    unlockUrl,
-                    session.makeAjaxHeaders(session.useManualCookie),
-                    session.postBody
+                    sess.client,
+                    `${this.baseUrl}/watch/${kind}-source/${item.token}`,
+                    sess.ajaxHeaders(sess.useManual),
+                    sess.postBody
                 );
-                if (uCall.ok) {
-                    this.extractCookies(uCall.res.headers, session.cookieMap);
-                }
+                if (uCall.ok) this.extractCookies(uCall.res.headers, sess.cookies);
 
-                const gateUrl = `${this.baseUrl}/watch/${kind}-gate/${item.token}`;
-                const gateHeaders = {
+                const gUrl = `${this.baseUrl}/watch/${kind}-gate/${item.token}`;
+                const gHdrs = {
                     "User-Agent": this.ua,
                     "Sec-Fetch-Dest": item.download ? "document" : "iframe",
                     "Sec-Fetch-Mode": "navigate",
                     "Sec-Fetch-Site": "same-origin"
                 };
-                if (session.useManualCookie) {
-                    const ck =
+                if (sess.useManual) {
+                    const ck = this.cookieHeader(sess.cookies);
+                    if (ck) gHdrs["Cookie"] = ck;
+                }
+
+                let gCall = await this.safeGet(sess.noRedir, gUrl, gHdrs);
+                if (!gCall.ok && sess.noRedir !== sess.client) gCall = await this.safeGet(sess.client, gUrl, gHdrs);
+                if (!gCall.ok) { diag.push(`${item.label}: gErr=${gCall.error}`); continue; }
+
+                const gRes = gCall.res;
+                const loc = this.getHeader(gRes.headers, "location");
+                const finalU = this.getResUrl(gRes);
+                let hosterUrl = loc ? this.absUrl(loc) : "";
+                if (!hosterUrl && finalU && !finalU.includes("/watch/")) hosterUrl = this.absUrl(finalU);
+                if (!hosterUrl && gRes.body) {
+                    const el = new Document(gRes.body).selectFirst("iframe[src], video[src], source[src]");
+                    if (el) hosterUrl = this.absUrl(el.attr("src") || el.getSrc || "");
+                }
+                diag.push(`${item.label}: u=${uCall.ok ? uCall.res.statusCode : "err"} g=${gRes.statusCode} h=${hosterUrl ? this.getHost(hosterUrl) : "none"}`);
+                targets.push({ hosterUrl, body: gRes.body || "", finalU: finalU || hosterUrl || gUrl, label: item.label });
+            }
+
+            const withTimeout = (p, ms) => (typeof setTimeout === "function"
+                ? Promise.race([p, new Promise((r) => setTimeout(() => r([]), ms))])
+                : p);
+
+            const extracted = await Promise.all(targets.map((t) => withTimeout((async () => {
+                let out = [];
+                if (t.hosterUrl && !t.hosterUrl.includes("/watch/")) out = await this.extractHoster(t.hosterUrl, t.label);
+                if ((!out || out.length === 0) && t.body) out = await this.extractFromBody(t.body, t.finalU, t.label);
+                return out || [];
+            })(), 12000)));
+
+            const videos = [];
+            const seen = {};
+            for (const grp of extracted) {
+                if (!Array.isArray(grp)) continue;
+                for (const v of grp) {
+                    if (!v || !v.url || seen[v.url]) continue;
+                    seen[v.url] = true;
+                    videos.push(v);
+                }
+            }
+            if (videos.length === 0) return diag.slice(0, 6).map((d) => this.diagRow(d));
+            return videos;
+        } catch (err) {
+            return [this.diagRow(`FATAL: ${String(err).substring(0, 120)}`)];
+        }
+    }
+
+    async extractHoster(url, label) {
+        const host = this.getHost(url);
+        const wish = ["streamwish", "hgcloud.to", "hgplaycdn.com", "hglamioz.com", "niramirus.com", "playnixes.com", "medixiru.com", "hanerix.com", "audinifer.com", "vibuxer.com", "masukestin.com", "lulustream", "lulu"];
+        try {
+            if (host.includes("yonaplay")) return await this.extractYonaplay(url, label);
+            for (const w of wish) {
+                if (host.includes(w) || url.includes(w)) {
+                    const norm = url.replace("hgcloud.to", "hgplaycdn.com").replace("streamwish.to", "hgplaycdn.com").replace("streamwish.com", "hgplaycdn.com").replace("lulustream.com", "hgplaycdn.com");
+                    return await this.extractStreamWish(norm, label);
+                }
+            }
+            if (host.includes("mp4upload")) return await this.extractMp4Upload(url, label);
+            if (host.includes("videa.hu") || host.includes("videakid.hu")) return await this.extractVidea(url, label);
+            if (host.includes("dailymotion") || host.includes("dai.ly")) return await this.extractDailymotion(url, label);
+            if (host.includes("ok.ru") || host.includes("odnoklassniki")) return await this.extractOkru(url, label);
+            if (host.includes("mediafire")) return await this.extractMediafire(url, label);
+            if (/dood|ds2play|d000d/i.test(host)) return await this.extractDood(url, label);
+            if (host.includes("streamtape") || host.includes("strtape")) return await this.extractStreamtape(url, label);
+            if (url.includes(".m3u8") || url.includes(".mp4")) {
+                return [{ url, quality: label, originalUrl: url, headers: this.getHeaders(url) }];
+            }
+            const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+            if (c.ok && c.res.statusCode === 200 && c.res.body) {
+                return await this.extractFromBody(c.res.body, this.getResUrl(c.res) || url, label);
+            }
+        } catch (e) {}
+        return [];
+    }
+
+    async extractFromBody(html, pageUrl, label) {
+        if (!html || typeof html !== "string") return [];
+        if (html.includes("go_to_player(")) return await this.parseYonaplay(html, label);
+        if (html.includes('id="downloadButton"') && html.includes("mediafire")) return this.parseMediafire(html, label);
+        if (html.includes("_xt") && html.includes("videa")) {
+            const vm = (pageUrl + " " + html).match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([A-Za-z0-9_-]{8,})/);
+            if (vm) return await this.parseVidea(html, vm[1], label);
+        }
+        if (html.includes("player.src(") || html.includes("mp4upload")) {
+            const r = this.parseMp4Upload(html, label);
+            if (r.length) return r;
+        }
+        if (html.includes("eval(function(p,a,c,k,e,d)")) {
+            const r = await this.parseStreamWish(html, pageUrl, label);
+            if (r.length) return r;
+        }
+        if (html.includes("ondemandHls") || html.includes("hlsManifestUrl")) {
+            const r = this.parseOkru(html, label);
+            if (r.length) return r;
+        }
+        if (html.includes("robotlink")) {
+            const r = this.parseStreamtape(html, label);
+            if (r.length) return r;
+        }
+        const dm = html.replace(/\\\//g, "/").match(/https?:\/\/[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/i);
+        if (dm && !/\.vtt|\.srt|trailer|promo|ads/i.test(dm[0])) {
+            return [{ url: dm[0], quality: label, originalUrl: dm[0], headers: { "User-Agent": this.ua, "Referer": pageUrl || `${this.baseUrl}/` } }];
+        }
+        return [];
+    }
+
+    async extractYonaplay(url, label) {
+        const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+        return (c.ok && c.res.statusCode === 200) ? await this.parseYonaplay(c.res.body, label) : [];
+    }
+
+    async parseYonaplay(html, label) {
+        const matches = html.match(/go_to_player\('([^']+)'\)/g) || [];
+        for (const m of matches) {
+            const raw = m.match(/go_to_player\('([^']+)'\)/)[1];
+            let sub = raw;
+            if (!raw.startsWith("http") && !raw.startsWith("//")) {
+                const dec = this.b64Decode(raw);
+                if (dec.startsWith("http") || dec.startsWith("//")) sub = dec;
+            }
+            if (sub.startsWith("//")) sub = "https:" + sub;
+            if (!sub.startsWith("http")) continue;
+            const out = await this.extractHoster(sub, `${label} (Yona)`);
+            if (out && out.length) return out;
+        }
+        return [];
+    }
+
+    async extractStreamWish(url, label) {
+        const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+        return (c.ok && c.res.statusCode === 200) ? await this.parseStreamWish(c.res.body, this.getResUrl(c.res) || url, label) : [];
+    }
+
+    async parseStreamWish(html, pageUrl, label) {
+        const p = this.unpackPacker(html);
+        if (!p) return [];
+        let master = "";
+        const idx = p.indexOf("links=");
+        if (idx !== -1) {
+            const start = p.indexOf("{", idx);
+            let depth = 0, end = -1;
+            for (let i = start; i < p.length; i++) {
+                if (p[i] === "{") depth++;
+                else if (p[i] === "}") { depth--; if (depth === 0) { end = i; break; } }
+            }
+            if (end !== -1) {
+                try {
+                    const obj = JSON.parse(p.substring(start, end + 1));
+                    master = obj.hls2 || obj.hls3 || obj.hls4 || "";
+                } catch (e) {}
+            }
+        }
+        if (!master) {
+            const fm = p.match(/file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/);
+            if (fm) master = fm[1];
+        }
+        if (!master) return [];
+        const pHost = this.getHost(pageUrl) || "hgplaycdn.com";
+        if (master.startsWith("/")) master = "https://" + pHost + master;
+        return [{ url: master, quality: `${label} (HLS)`, originalUrl: master, headers: { "User-Agent": this.ua, "Referer": `https://${pHost}/` } }];
+    }
+
+    async extractMp4Upload(url, label) {
+        const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": "https://mp4upload.com/" });
+        if (!c.ok || c.res.statusCode !== 200 || c.res.body.includes("File was deleted") || c.res.body.includes("File Not Found")) return [];
+        return this.parseMp4Upload(c.res.body, label);
+    }
+
+    parseMp4Upload(html, label) {
+        let script = this.unpackPacker(html);
+        if (!script) {
+            const re = /<script[^>]*>([\s\S]*?)<\/script>/gi;
+            let m;
+            while ((m = re.exec(html)) !== null) {
+                if (m[1].includes("player.src(")) { script = m[1]; break; }
+            }
+        }
+        if (!script) return [];
+        const sm = script.match(/src\s*:\s*["']([^"']+)["']/);
+        if (!sm) return [];
+        const rm = script.match(/\bHEIGHT=(\d+)/i);
+        return [{
+            url: sm[1],
+            quality: `${label} (${rm ? rm[1] + "p" : "MP4"})`,
+            originalUrl: sm[1],
+            headers: { "User-Agent": this.ua, "Referer": "https://mp4upload.com/" }
+        }];
+    }
+
+    async extractVidea(url, label) {
+        const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+        if (!c.ok || c.res.statusCode !== 200) return [];
+        const vm = url.match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([^?#&]+)/);
+        return vm ? await this.parseVidea(c.res.body, vm[1], label) : [];
+    }
+
+    async parseVidea(html, videoId, label) {
+        const xt = html.match(/_xt\s*=\s*"([^"]+)"/);
+        if (!xt) return [];
+        const nonce = xt[1], l = nonce.substring(0, 32), s = nonce.substring(32);
+        const secret = "xHb0ZvME5q8CBcoQi6AngerDu3FGO9fkUlwPmLVY_RTzj2hJIS4NasXWKy1td7p";
+        let resStr = "";
+        for (let i = 0; i < 32; i++) {
+            const idx = secret.indexOf(l[i]);
+            if (idx !== -1) resStr += s[i - (idx - 31)];
+        }
+        const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let seed = "";
+        for (let i = 0; i < 8; i++) seed += chars.charAt(Math.floor(Math.random() * chars.length));
+        const xCall = await this.safeGet(new Client(), `https://videa.hu/player/xml?v=${videoId}&_s=${seed}&_t=${resStr.substring(0, 16)}`, {
+            "User-Agent": this.ua, "Referer": `${this.baseUrl}/`
+        });
+        if (!xCall.ok || xCall.res.statusCode !== 200) return [];
+        let xml = xCall.res.body;
+        if (!xml.startsWith("<?xml")) {
+            const key = resStr.substring(16) + seed + (this.getHeader(xCall.res.headers, "x-videa-xs") || "");
+            const cipher = this.b64Bytes(xml);
+            const S = [];
+            for (let i = 0; i < 256; i++) S[i] = i;
+            let j = 0;
+            for (let i = 0; i < 256; i++) {
+                j = (j + S[i] + key.charCodeAt(i % key.length)) % 256;
+                const t = S[i]; S[i] = S[j]; S[j] = t;
+            }
+            let i = 0, dec = "";
+            j = 0;
+            for (let m = 0; m < cipher.length; m++) {
+                i = (i + 1) % 256; j = (j + S[i]) % 256;
+                const t = S[i]; S[i] = S[j]; S[j] = t;
+                dec += String.fromCharCode(S[(S[i] + S[j]) % 256] ^ cipher[m]);
+            }
+            xml = dec;
+        }
+        const out = [];
+        for (const tag of (xml.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/g) || [])) {
+            const um = tag.match(/<video_source[^>]*>([\s\S]*?)<\/video_source>/);
+            let vu = um ? um[1].trim() : "";
+            if (!vu) continue;
+            if (vu.startsWith("//")) vu = "https:" + vu;
+            const nm = tag.match(/name="([^"]+)"/);
+            const em = tag.match(/exp="([^"]+)"/);
+            const n = nm ? nm[1] : "Video";
+            if (nm && em) {
+                const hm = xml.match(new RegExp(`<hash_value_${n}>([^<]+)<\\/hash_value_${n}>`));
+                if (hm) vu += (vu.includes("?") ? "&" : "?") + `md5=${hm[1].trim()}&expires=${em[1]}`;
+            }
+            out.push({ url: vu, quality: `${label} (${n})`, originalUrl: vu, headers: { "User-Agent": this.ua } });
+        }
+        return out;
+    }
+
+    async extractOkru(url, label) {
+        const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": "https://ok.ru/" });
+        return (c.ok && c.res.statusCode === 200) ? this.parseOkru(c.res.body, label) : [];
+    }
+
+    parseOkru(html, label) {
+        const u = html.replace(/&quot;/g, '"').replace(/\\u0026/g, "&").replace(/\\\//g, "/").replace(/\\"/g, '"');
+        const out = [];
+        const hm = u.match(/"(?:hlsManifestUrl|ondemandHls)"\s*:\s*"(https?:\/\/[^"]+)"/);
+        if (hm) out.push({ url: hm[1], quality: `${label} (HLS)`, originalUrl: hm[1], headers: { "User-Agent": this.ua, "Referer": "https://ok.ru/" } });
+        const re = /"name"\s*:\s*"(full|hd|sd|low)"\s*,\s*"url"\s*:\s*"(https?:\/\/[^"]+)"/g;
+        const map = { full: "1080p", hd: "720p", sd: "480p", low: "360p" };
+        let m;
+        while ((m = re.exec(u)) !== null) {
+            out.push({ url: m[2], quality: `${label} (${map[m[1]] || m[1]})`, originalUrl: m[2], headers: { "User-Agent": this.ua, "Referer": "https://ok.ru/" } });
+        }
+        return out;
+    }
+
+    async extractDailymotion(url, label) {
+        const vm = url.match(/(?:dailymotion\.com\/(?:embed\/)?video\/|dai\.ly\/)([a-zA-Z0-9]+)/);
+        if (!vm) return [];
+        const c = await this.safeGet(new Client(), `https://www.dailymotion.com/player/metadata/video/${vm[1]}`, {
+            "User-Agent": this.ua, "Accept": "application/json"
+        });
+        if (!c.ok || c.res.statusCode !== 200) return [];
+        try {
+            const q = JSON.parse(c.res.body).qualities;
+            const mu = q && q.auto && q.auto[0] && q.auto[0].url ? q.auto[0].url.replace(/\\\//g, "/") : "";
+            if (mu) return [{ url: mu, quality: `${label} (Auto)`, originalUrl: mu, headers: { "User-Agent": this.ua, "Referer": "https://www.dailymotion.com/" } }];
+        } catch (e) {}
+        return [];
+    }
+
+    async extractMediafire(url, label) {
+        const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua });
+        return (c.ok && c.res.statusCode === 200) ? this.parseMediafire(c.res.body, label) : [];
+    }
+
+    parseMediafire(html, label) {
+        const btn = new Document(html).selectFirst("a#downloadButton");
+        const vu = btn ? (btn.getHref || btn.attr("href") || "") : "";
+        return vu ? [{ url: vu, quality: label, originalUrl: vu, headers: { "User-Agent": this.ua } }] : [];
+    }
+
+    async extractDood(url, label) {
+        const client = new Client();
+        const c = await this.safeGet(client, url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+        if (!c.ok || c.res.statusCode !== 200) return [];
+        const md5 = c.res.body.match(/\/pass_md5\/[^'"\s]+/);
+        if (!md5) return [];
+        const fUrl = this.getResUrl(c.res) || url;
+        const origin = `https://${this.getHost(fUrl)}`;
+        const p = await this.safeGet(client, origin + md5[0], { "User-Agent": this.ua, "Referer": fUrl });
+        if (!p.ok || p.res.statusCode !== 200 || !p.res.body.startsWith("http")) return [];
+        const vu = `${p.res.body.trim()}a1B2c3D4e5?token=${md5[0].split("/").pop()}&expiry=${Date.now()}`;
+        return [{ url: vu, quality: label, originalUrl: vu, headers: { "User-Agent": this.ua, "Referer": `${origin}/` } }];
+    }
+
+    async extractStreamtape(url, label) {
+        const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+        return (c.ok && c.res.statusCode === 200) ? this.parseStreamtape(c.res.body, label) : [];
+    }
+
+    parseStreamtape(html, label) {
+        const m = html.match(/robotlink['"]\)\.innerHTML\s*=\s*['"]([^'"]+)['"]\s*\+\s*\(['"]([^'"]+)['"]\)\.substring\((\d+)\)/);
+        if (!m) return [];
+        let vu = m[1] + m[2].substring(parseInt(m[3], 10));
+        if (vu.startsWith("//")) vu = "https:" + vu;
+        if (!vu.startsWith("http")) vu = "https://" + vu.replace(/^\/+/, "");
+        return [{ url: vu, quality: label, originalUrl: vu, headers: { "User-Agent": this.ua, "Referer": "https://streamtape.com/" } }];
+    }
+
+    getFilterList() {
+        return [{
+            type_name: "SelectFilter",
+            name: "القسم",
+            type: "listing",
+            state: 0,
+            values: [
+                { type_name: "SelectOption", name: "قائمة الأنمي", value: "browse" },
+                { type_name: "SelectOption", name: "الأفلام", value: "movies" }
+            ]
+        }];
+    }
+}
+// END OF WITANIME v0.0.28
