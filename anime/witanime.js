@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.38",
+    "version": "0.0.39",
     "pkgPath": "",
-    "notes": "Prefer referer-free hls2 over hls3, broaden redirect URL detection, and add optional Debug Mode preference",
+    "notes": "Temporary diagnostic build to inspect AnymeX Client signature and Hgcloud 819-byte gate response on iOS",
     "preferences": [
         {
             "key": "pref_quality",
@@ -29,7 +29,7 @@ const mangayomiSources = [{
             "name": "Debug Mode",
             "type": "List",
             "list": ["Off", "On"],
-            "value": "Off"
+            "value": "On"
         }
     ]
 }];
@@ -160,11 +160,12 @@ class DefaultExtension extends MProvider {
         }
     }
 
-    diagRow(msg) {
+    diagRow(msg, idx) {
+        const suffix = typeof idx === "number" ? `-${idx}` : "";
         return {
-            url: `${this.baseUrl}/debug.mp4`,
-            quality: `[v37] ${msg}`,
-            originalUrl: `${this.baseUrl}/debug.mp4`,
+            url: `${this.baseUrl}/debug${suffix}.mp4`,
+            quality: `[v39] ${msg}`,
+            originalUrl: `${this.baseUrl}/debug${suffix}.mp4`,
             headers: { "User-Agent": this.ua }
         };
     }
@@ -480,7 +481,7 @@ class DefaultExtension extends MProvider {
         const diag = [];
         try {
             const watchUrl = this.absUrl(url);
-            if (!watchUrl) return [this.diagRow(`Bad URL: ${url}`)];
+            if (!watchUrl) return [this.diagRow(`Bad URL: ${url}`, 0)];
 
             const trySession = async (useDart) => {
                 const mode = useDart ? "dart" : "rhttp";
@@ -580,20 +581,26 @@ class DefaultExtension extends MProvider {
             }
             if (!sess.ok) {
                 diag.push(sess.note);
-                return diag.map((d) => this.diagRow(d));
+                return diag.map((d, i) => this.diagRow(d, i));
             }
 
             const dartNoRedir = this.makeNoRedirClient(true);
 
             let data;
             try { data = JSON.parse(sess.body); } catch (e) {
-                return [this.diagRow(`nonJSON(${sess.mode}): ${sess.body.substring(0, 80)}`)];
+                return [this.diagRow(`nonJSON(${sess.mode}): ${sess.body.substring(0, 80)}`, 0)];
             }
             if (data && data.data && !data.players && !data.streams && !data.downloads && !data.files) {
                 data = data.data;
             }
 
-            let prefQ = "FHD", prefS = "Any Server", debugOn = true;
+            let prefQ = "FHD", prefS = "Any Server";
+            const debugOn = true;
+            try {
+                const p = new SharedPreferences();
+                prefQ = p.get("pref_quality") || "FHD";
+                prefS = p.get("pref_server") || "Any Server";
+            } catch (e) {}
 
             const bestByServer = {};
             const bonusDownloads = [];
@@ -723,9 +730,18 @@ class DefaultExtension extends MProvider {
             }
 
             if (selected.length === 0) {
-                return [this.diagRow(`0 playable tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`)];
+                return [this.diagRow(`0 playable tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`, 0)];
             }
-            diag.push(`ok(${sess.mode}) sel=${selected.map((x) => x.label).join("|")}`);
+
+            let clientInfo = "undef";
+            if (typeof Client !== "undefined") {
+                const cStr = String(Client).replace(/\s+/g, " ");
+                const proto = Client.prototype ? Object.getOwnPropertyNames(Client.prototype).join(",") : "";
+                clientInfo = cStr.includes("[native code]")
+                    ? `native proto=[${proto}]`
+                    : `${cStr.substring(0, 140)} proto=[${proto}]`;
+            }
+            diag.push(`Client=${clientInfo}`);
 
             const targets = [];
             let hitRateLimit = false;
@@ -831,13 +847,24 @@ class DefaultExtension extends MProvider {
                     }
                 }
 
-                const resKeys = Object.keys(gRes || {}).join(",");
+                if (item.displayName.toLowerCase().includes("hgcloud")) {
+                    let reqTxt = "";
+                    try { reqTxt = JSON.stringify(gRes.request || {}).substring(0, 160); } catch (e) { reqTxt = Object.keys(gRes.request || {}).join(","); }
+                    const hKeys = Object.keys(gRes.headers || {}).join(",");
+                    const srv = this.getHeader(gRes.headers, "server");
+                    const cleanB = gBody.replace(/\s+/g, " ");
+                    diag.push(`HG req=${reqTxt}`);
+                    diag.push(`HG hdr=[${hKeys}] srv=${srv}`);
+                    diag.push(`HG b1=${cleanB.substring(0, 160)}`);
+                    diag.push(`HG b2=${cleanB.substring(160, 320)}`);
+                    diag.push(`HG b3=${cleanB.substring(320, 480)}`);
+                }
+
                 targets.push({
                     hosterUrl,
                     body: gBody,
                     finalU: finalU || hosterUrl || gUrl,
-                    meta: item,
-                    trace: `d=${dNote} r=${rNote} h=${hosterUrl ? this.getHost(hosterUrl) : "none"} len=${gBody.length} k=[${resKeys}]`
+                    meta: item
                 });
             }
 
@@ -854,7 +881,6 @@ class DefaultExtension extends MProvider {
                     out = await this.extractFromBody(t.body, t.finalU, t.meta.displayName);
                 }
                 const list = Array.isArray(out) ? out : [];
-                diag.push(`${t.meta.displayName}: ${t.trace} ext=${list.length}`);
                 return list.map((v) => {
                     if (!v || !v.url) return null;
                     const explicitRes = this.parseExplicitRes(v.quality);
@@ -891,7 +917,7 @@ class DefaultExtension extends MProvider {
 
             if (allEntries.length === 0) {
                 if (hitRateLimit) return [this.rateLimitRow("server unlock")];
-                return diag.slice(0, 6).map((d) => this.diagRow(d));
+                return diag.slice(0, 8).map((d, i) => this.diagRow(d, i));
             }
 
             const hdPlus = allEntries.filter((e) => !e.is4s && (e.resNum === 0 || e.resNum >= 720));
@@ -937,13 +963,13 @@ class DefaultExtension extends MProvider {
 
             const outVideos = finalEntries.map((e) => e.video);
             if (debugOn) {
-                for (let i = 0; i < diag.length && i < 6; i++) {
-                    outVideos.push(this.diagRow(diag[i]));
+                for (let i = 0; i < diag.length && i < 8; i++) {
+                    outVideos.push(this.diagRow(diag[i], i));
                 }
             }
             return outVideos;
         } catch (err) {
-            return [this.diagRow(`FATAL: ${String(err).substring(0, 120)}`)];
+            return [this.diagRow(`FATAL: ${String(err).substring(0, 120)}`, 0)];
         }
     }
 
@@ -1380,4 +1406,4 @@ class DefaultExtension extends MProvider {
         }];
     }
 }
-// END OF WITANIME v0.0.37
+// END OF WITANIME v0.0.39
