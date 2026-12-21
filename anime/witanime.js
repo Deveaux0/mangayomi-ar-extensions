@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.31",
+    "version": "0.0.32",
     "pkgPath": "",
-    "notes": "Fix Hgcloud 302 gate via Dart client, Videa vcode/XML regex, Mp4Upload vjs10 + FHD downloads, and demote 4shared 480p preview",
+    "notes": "Prioritize Videa FHD + Mp4Upload FHD/HD within 3-unlock rate-limit budget, fix Videa iframe hijack and Mp4Upload DL page extraction",
     "preferences": [
         {
             "key": "pref_quality",
@@ -21,7 +21,7 @@ const mangayomiSources = [{
             "key": "pref_server",
             "name": "Preferred Server",
             "type": "List",
-            "list": ["Any Server", "Hgcloud", "Mp4Upload", "Videa", "Yonaplay", "Ok.ru", "Dailymotion", "Dood", "Streamtape", "4Shared"],
+            "list": ["Any Server", "Videa", "Mp4Upload", "Hgcloud", "Yonaplay", "Ok.ru", "Dailymotion", "Dood", "Streamtape", "4Shared"],
             "value": "Any Server"
         }
     ]
@@ -118,7 +118,7 @@ class DefaultExtension extends MProvider {
     async with429(fn) {
         let call = await fn();
         if (call.ok && call.res.statusCode === 429) {
-            await this.sleep(3000);
+            await this.sleep(4000);
             call = await fn();
         }
         return call;
@@ -127,7 +127,7 @@ class DefaultExtension extends MProvider {
     diagRow(msg) {
         return {
             url: `${this.baseUrl}/debug.mp4`,
-            quality: `[v31] ${msg}`,
+            quality: `[v32] ${msg}`,
             originalUrl: `${this.baseUrl}/debug.mp4`,
             headers: { "User-Agent": this.ua }
         };
@@ -488,7 +488,6 @@ class DefaultExtension extends MProvider {
             if (!sess.ok) { diag.push(sess.note); sess = await trySession(true); }
             if (!sess.ok) { diag.push(sess.note); return diag.map((d) => this.diagRow(d)); }
 
-            // Dedicated Dart no-redirect client so /stream-gate returns 302 Location cleanly
             let dartNoRedir = null;
             try {
                 dartNoRedir = new Client({ "useDartHttpClient": true, "followRedirects": false });
@@ -511,17 +510,16 @@ class DefaultExtension extends MProvider {
                 prefS = p.get("pref_server") || "Any Server";
             } catch (e) {}
 
-            // Separate real HD/FHD hosters from 4shared (which only serves 480p previews)
+            // Rank candidates so true 1080p/720p hosters fill the first 3 unlocks (before 429 rate-limiting)
             const tiers = {};
             const backup4Shared = [];
             const hasMp4InPlayerTier = {};
-            const tierOrder = ["4K", "FHD", "HD", "SD"];
 
             const pushCandidate = (src, qKey, isDl) => {
                 if (!src || !src.token) return;
                 const raw = String(src.label || (isDl ? "Download" : "Stream"));
                 const low = raw.toLowerCase();
-                if (low.includes("mega")) return; // Mega requires native decrypt proxy
+                if (low.includes("mega")) return;
 
                 let name = raw.charAt(0).toUpperCase() + raw.slice(1);
                 if (isDl) name += " (DL)";
@@ -541,12 +539,13 @@ class DefaultExtension extends MProvider {
 
                 if (!isDl && low.includes("mp4upload")) hasMp4InPlayerTier[qKey] = true;
 
-                let sPrio = isDl ? 40 : 100;
+                // Prioritize Videa & Mp4Upload (work 100% from HTML body even when 302 Location is hidden)
+                let sPrio = isDl ? 80 : 100;
                 if (prefS !== "Any Server" && name.toLowerCase().includes(prefS.toLowerCase())) sPrio += 500;
-                if (low.includes("hgcloud") || low.includes("streamwish")) sPrio += 80;
-                if (low.includes("mp4upload")) sPrio += 75;
-                if (low.includes("videa")) sPrio += 60;
-                if (low.includes("ok") || low.includes("dailymotion") || low.includes("yona")) sPrio += 50;
+                if (low.includes("videa")) sPrio += 95;
+                if (low.includes("mp4upload")) sPrio += 90;
+                if (low.includes("ok") || low.includes("dailymotion") || low.includes("yona")) sPrio += 75;
+                if (low.includes("hgcloud") || low.includes("streamwish")) sPrio += 65;
 
                 if (!tiers[qKey]) tiers[qKey] = [];
                 tiers[qKey].push({
@@ -565,11 +564,12 @@ class DefaultExtension extends MProvider {
                 for (const s of playersObj[q]) pushCandidate(s, qKey, false);
             }
 
-            // Also include Mp4Upload from downloads for tiers missing Mp4Upload in players (e.g. FHD 1080p MP4)
+            // Add Mp4Upload from downloads for FHD/HD tiers missing Mp4Upload in players
             const dlObj = data.downloads || data.files || {};
             for (const q in dlObj) {
                 if (!Array.isArray(dlObj[q])) continue;
                 const qKey = String(q).toUpperCase();
+                if (qKey !== "4K" && qKey !== "FHD" && qKey !== "HD") continue;
                 for (const s of dlObj[q]) {
                     const low = String((s && s.label) || "").toLowerCase();
                     if (low.includes("mp4upload") && !hasMp4InPlayerTier[qKey]) {
@@ -578,47 +578,50 @@ class DefaultExtension extends MProvider {
                 }
             }
 
-            const orderedKeys = [];
-            if (prefQ !== "Auto" && tiers[prefQ.toUpperCase()]) orderedKeys.push(prefQ.toUpperCase());
-            for (const k of tierOrder) {
-                if (tiers[k] && orderedKeys.indexOf(k) === -1) orderedKeys.push(k);
-            }
             for (const k in tiers) {
-                if (orderedKeys.indexOf(k) === -1) orderedKeys.push(k);
-            }
-            for (const k of orderedKeys) {
                 tiers[k].sort((a, b) => b.sPrio - a.sPrio);
             }
 
-            // Round-robin pick up to 5 real hosters across FHD/HD/SD to stay under witanime.site's 429 cap
+            // Pick up to 4 high-value servers prioritizing FHD -> HD -> SD (avoids wasting pre-429 slots on SD)
             const selected = [];
-            let round = 0;
-            while (selected.length < 5) {
-                let added = false;
-                for (const k of orderedKeys) {
-                    if (round < tiers[k].length && selected.length < 5) {
-                        selected.push(tiers[k][round]);
-                        added = true;
-                    }
+            const seenTok = {};
+            const addFromTier = (qKey, count) => {
+                const arr = tiers[qKey] || [];
+                let added = 0;
+                for (let i = 0; i < arr.length && added < count && selected.length < 4; i++) {
+                    if (seenTok[arr[i].token]) continue;
+                    seenTok[arr[i].token] = true;
+                    selected.push(arr[i]);
+                    added++;
                 }
-                if (!added) break;
-                round++;
+            };
+
+            const primaryOrder = [];
+            if (prefQ !== "Auto" && tiers[prefQ.toUpperCase()]) primaryOrder.push(prefQ.toUpperCase());
+            for (const k of ["4K", "FHD", "HD", "SD"]) {
+                if (tiers[k] && primaryOrder.indexOf(k) === -1) primaryOrder.push(k);
+            }
+            for (const k in tiers) {
+                if (primaryOrder.indexOf(k) === -1) primaryOrder.push(k);
             }
 
-            // Only include a single 4shared preview as emergency fallback if few real hosters exist
-            if (selected.length < 3 && backup4Shared.length > 0) {
+            if (primaryOrder.length > 0) addFromTier(primaryOrder[0], 2);
+            if (primaryOrder.length > 1) addFromTier(primaryOrder[1], 1);
+            for (const k of primaryOrder) addFromTier(k, 2);
+
+            if (selected.length < 2 && backup4Shared.length > 0) {
                 selected.push(backup4Shared[0]);
             }
 
             if (selected.length === 0) {
                 return [this.diagRow(`0 playable tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`)];
             }
-            diag.push(`ok(${sess.mode}) tiers=${orderedKeys.join("/") || "backup"}`);
+            diag.push(`ok(${sess.mode}) sel=${selected.map((x) => x.label).join("|")}`);
 
             const targets = [];
             for (let idx = 0; idx < selected.length; idx++) {
                 const item = selected[idx];
-                if (idx > 0) await this.sleep(850);
+                if (idx > 0) await this.sleep(1400);
 
                 const kind = item.download ? "download" : "stream";
                 const authUrl = `${this.baseUrl}/watch/${kind}-source/${item.token}`;
@@ -631,7 +634,6 @@ class DefaultExtension extends MProvider {
                 }
                 this.extractCookies(uCall.res.headers, sess.cookies);
 
-                // Gate refuses requests carrying a Referer header
                 const gUrl = `${this.baseUrl}/watch/${kind}-gate/${item.token}`;
                 const gHdrs = this.baseHeaders(null);
                 gHdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
@@ -641,7 +643,6 @@ class DefaultExtension extends MProvider {
                 const ck = this.cookieHeader(sess.cookies);
                 if (ck) gHdrs["Cookie"] = ck;
 
-                // Try Dart no-redirect first to catch 302 Location cleanly
                 let gCall = null;
                 if (dartNoRedir) {
                     gCall = await this.with429(() => this.safeGet(dartNoRedir, gUrl, gHdrs));
@@ -660,12 +661,18 @@ class DefaultExtension extends MProvider {
                 const gRes = gCall.res;
                 const loc = this.getHeader(gRes.headers, "location");
                 const finalU = this.getResUrl(gRes);
+                const gBody = gRes.body || "";
+
                 let hosterUrl = loc ? this.absUrl(loc) : "";
                 if (!hosterUrl && finalU && !finalU.includes("/watch/")) {
                     hosterUrl = this.absUrl(finalU);
                 }
-                if (!hosterUrl && gRes.body) {
-                    const ifrEl = new Document(gRes.body).selectFirst("iframe[src], iframe[data-src]");
+
+                // Only inspect wrapper <iframe> if body isn't already a known player page (avoids Videa ad iframes)
+                const isKnownBody = gBody.includes("_xt") || gBody.includes("mp4upload.com") ||
+                    gBody.includes("go_to_player(") || gBody.includes("4shared.com");
+                if (!hosterUrl && gBody && !isKnownBody) {
+                    const ifrEl = new Document(gBody).selectFirst("iframe[src], iframe[data-src]");
                     if (ifrEl) {
                         const rawIfr = this.absUrl(ifrEl.attr("src") || ifrEl.attr("data-src") || "");
                         if (rawIfr && !/googletagmanager|doubleclick|googlesyndication/i.test(rawIfr)) {
@@ -677,7 +684,7 @@ class DefaultExtension extends MProvider {
                 diag.push(`${item.label}: g=${gRes.statusCode} h=${hosterUrl ? this.getHost(hosterUrl) : "body"}`);
                 targets.push({
                     hosterUrl,
-                    body: gRes.body || "",
+                    body: gBody,
                     finalU: finalU || hosterUrl || gUrl,
                     label: item.label
                 });
@@ -788,13 +795,20 @@ class DefaultExtension extends MProvider {
         if (html.includes("go_to_player(")) return await this.parseYonaplay(html, label);
         if (html.includes('id="downloadButton"') && html.includes("mediafire")) return this.parseMediafire(html, label);
 
-        // Mp4Upload (supports new vjs10 <video src> AND legacy player.src)
+        // Mp4Upload: handles embed pages (vjs10 + legacy) AND redirected download pages
         if (html.includes("mp4upload.com") || html.includes("player.src(")) {
             const r = this.parseMp4Upload(html, label);
             if (r.length) return r;
+            const idM = html.match(/embed-([a-zA-Z0-9]{8,})\.html/)
+                || html.match(/data-code=["']([a-zA-Z0-9]{8,})["']/)
+                || html.match(/name=["']id["'][^>]*value=["']([a-zA-Z0-9]{8,})["']/);
+            if (idM) {
+                const sub = await this.extractMp4Upload(`https://www.mp4upload.com/embed-${idM[1]}.html`, label);
+                if (sub.length) return sub;
+            }
         }
 
-        // Videa (supports var vcode = "..." even when gate URL wasn't exposed)
+        // Videa: extracts vcode directly from HTML body
         if (html.includes("_xt")) {
             const vm = html.match(/var\s+vcode\s*=\s*["']([A-Za-z0-9_-]{8,})["']/)
                 || (pageUrl + " " + html).match(/(?:[?&]v=|player\/v\/|videok\/[^\s"'<>]+-)([A-Za-z0-9_-]{10,})/);
@@ -804,7 +818,6 @@ class DefaultExtension extends MProvider {
             }
         }
 
-        // StreamWish / Hgcloud packed player
         if (/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)/.test(html)) {
             const r = await this.parseStreamWish(html, pageUrl, label);
             if (r.length) return r;
@@ -889,7 +902,6 @@ class DefaultExtension extends MProvider {
             if (end !== -1) {
                 try {
                     const obj = JSON.parse(p.substring(start, end + 1));
-                    // Prefer hls2/hls3 CDN playlists over hls4 anti-scrape paths
                     master = obj.hls2 || obj.hls3 || obj.hls4 || "";
                 } catch (e) {}
             }
@@ -923,7 +935,6 @@ class DefaultExtension extends MProvider {
     parseMp4Upload(html, label) {
         const hdrs = { "User-Agent": this.ua, "Referer": "https://www.mp4upload.com/" };
 
-        // 1. New Mp4Upload vjs10 player (<video src="https://...mp4upload.com.../video.mp4">)
         const vTag = html.match(/<video[^>]*src=["'](https?:\/\/[^"']+\.mp4[^"']*)["']/i);
         if (vTag) {
             const titleM = html.match(/<title[^>]*>([^<]+)<\/title>/i);
@@ -940,7 +951,6 @@ class DefaultExtension extends MProvider {
             }];
         }
 
-        // 2. Legacy packed / player.src() fallback
         let script = this.unpackPacker(html);
         if (!script) {
             const re = /<script[^>]*>([\s\S]*?)<\/script>/gi;
@@ -1007,7 +1017,6 @@ class DefaultExtension extends MProvider {
             xml = dec;
         }
         const out = [];
-        // Require whitespace after <video_source so it never matches the outer <video_sources> wrapper
         const tagRe = /<video_source\s+([^>]*)>([\s\S]*?)<\/video_source>/g;
         let m;
         while ((m = tagRe.exec(xml)) !== null) {
@@ -1137,4 +1146,4 @@ class DefaultExtension extends MProvider {
         }];
     }
 }
-// END OF WITANIME v0.0.31
+// END OF WITANIME v0.0.32
