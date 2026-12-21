@@ -6,7 +6,7 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.37",
+    "version": "0.0.38",
     "pkgPath": "",
     "notes": "Prefer referer-free hls2 over hls3, broaden redirect URL detection, and add optional Debug Mode preference",
     "preferences": [
@@ -593,13 +593,7 @@ class DefaultExtension extends MProvider {
                 data = data.data;
             }
 
-            let prefQ = "FHD", prefS = "Any Server", debugOn = false;
-            try {
-                const p = new SharedPreferences();
-                prefQ = p.get("pref_quality") || "FHD";
-                prefS = p.get("pref_server") || "Any Server";
-                debugOn = String(p.get("pref_debug") || "Off").toLowerCase() === "on";
-            } catch (e) {}
+            let prefQ = "FHD", prefS = "Any Server", debugOn = true;
 
             const bestByServer = {};
             const bonusDownloads = [];
