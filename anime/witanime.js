@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.29",
+    "version": "0.0.30",
     "pkgPath": "",
-    "notes": "Fix HTTP 404 on /sources with Sec-Fetch/sec-ch-ua headers, players/downloads JSON keys, and cookie merging",
+    "notes": "Fix 4shared direct stream handling, expand HLS/Dailymotion resolutions, round-robin quality tiers, and improve Videa/Hgcloud body parsing",
     "preferences": [
         {
             "key": "pref_quality",
@@ -21,7 +21,7 @@ const mangayomiSources = [{
             "key": "pref_server",
             "name": "Preferred Server",
             "type": "List",
-            "list": ["Any Server", "Videa", "Yonaplay", "Hgcloud", "StreamWish", "Mp4Upload", "Ok.ru", "Dailymotion", "4Shared", "Mediafire", "Dood", "Streamtape"],
+            "list": ["Any Server", "4Shared", "Hgcloud", "StreamWish", "Videa", "Yonaplay", "Mp4Upload", "Ok.ru", "Dailymotion", "Mediafire", "Dood", "Streamtape"],
             "value": "Any Server"
         }
     ]
@@ -127,7 +127,7 @@ class DefaultExtension extends MProvider {
     diagRow(msg) {
         return {
             url: `${this.baseUrl}/debug.mp4`,
-            quality: `[v29] ${msg}`,
+            quality: `[v30] ${msg}`,
             originalUrl: `${this.baseUrl}/debug.mp4`,
             headers: { "User-Agent": this.ua }
         };
@@ -188,7 +188,7 @@ class DefaultExtension extends MProvider {
     }
 
     unpackPacker(html) {
-        const m = String(html || "").match(/eval\(function\(p,a,c,k,e,d\)[\s\S]*?return p\}\('([\s\S]*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]*?)'\.split\('\|'\)/);
+        const m = String(html || "").match(/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)[\s\S]*?return p\s*\}\s*\(\s*'([\s\S]*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]*?)'\.split\('\|'\)/);
         if (!m) return "";
         let p = m[1];
         const a = parseInt(m[2], 10);
@@ -200,6 +200,64 @@ class DefaultExtension extends MProvider {
             if (k[i]) p = p.replace(new RegExp("\\b" + baseN(i, a) + "\\b", "g"), () => k[i]);
         }
         return p;
+    }
+
+    async expandHls(masterUrl, label, fetchHeaders, playHeaders) {
+        const fallback = [{
+            url: masterUrl,
+            quality: `${label} - Auto`,
+            originalUrl: masterUrl,
+            headers: playHeaders || fetchHeaders || { "User-Agent": this.ua }
+        }];
+        const plCall = await this.safeGet(new Client(), masterUrl, fetchHeaders || { "User-Agent": this.ua, "Accept": "*/*" });
+        if (!plCall.ok || plCall.res.statusCode !== 200) return fallback;
+
+        const body = plCall.res.body || "";
+        if (!body.includes("#EXT-X-STREAM-INF:")) return fallback;
+
+        const qIdx = masterUrl.indexOf("?");
+        const cleanUrl = qIdx !== -1 ? masterUrl.substring(0, qIdx) : masterUrl;
+        const masterBase = cleanUrl.substring(0, cleanUrl.lastIndexOf("/") + 1);
+        const masterOrigin = this.getOrigin(masterUrl);
+        const parts = body.split("#EXT-X-STREAM-INF:");
+        const videos = [];
+        const seenQ = {};
+
+        for (let i = 1; i < parts.length; i++) {
+            const part = parts[i];
+            const resM = part.match(/RESOLUTION=\d+x(\d+)/i);
+            const bwM = part.match(/BANDWIDTH=(\d+)/i);
+            let resLabel = "Video";
+            if (resM) {
+                resLabel = `${resM[1]}p`;
+            } else if (bwM) {
+                const bw = parseInt(bwM[1], 10);
+                resLabel = bw >= 2500000 ? "1080p" : (bw >= 1000000 ? "720p" : (bw >= 500000 ? "480p" : "360p"));
+            }
+
+            const lines = part.split(/\r?\n/);
+            let subPath = "";
+            for (let j = 1; j < lines.length; j++) {
+                const line = lines[j].trim();
+                if (line && !line.startsWith("#")) { subPath = line; break; }
+            }
+            if (!subPath || seenQ[resLabel]) continue;
+            seenQ[resLabel] = true;
+
+            let vUrl = subPath;
+            if (!vUrl.startsWith("http")) {
+                vUrl = vUrl.startsWith("/") ? (masterOrigin + vUrl) : (masterBase + vUrl);
+            }
+            videos.push({
+                url: vUrl,
+                quality: `${label} - ${resLabel}`,
+                originalUrl: vUrl,
+                headers: playHeaders || { "User-Agent": this.ua }
+            });
+        }
+
+        if (videos.length > 1) videos.push(fallback[0]);
+        return videos.length > 0 ? videos : fallback;
     }
 
     parseCards(doc) {
@@ -399,7 +457,6 @@ class DefaultExtension extends MProvider {
                     return h;
                 };
 
-                // Try manual merged cookies first (exact WitAnime.kt behavior), then native jar
                 const attempts = [
                     { manual: true, body: "" },
                     { manual: false, body: "" },
@@ -446,44 +503,77 @@ class DefaultExtension extends MProvider {
                 prefS = p.get("pref_server") || "Any Server";
             } catch (e) {}
 
-            const qRank = { "4K": 2160, "FHD": 1080, "HD": 720, "SD": 480 };
-            const cands = [];
+            // Group candidates by quality tier so FHD/HD/SD all appear in Quality Settings
+            const tiers = {};
+            const tierOrder = ["4K", "FHD", "HD", "SD"];
             const collect = (group, isDl) => {
                 if (!group || typeof group !== "object") return;
                 for (const q in group) {
                     if (!Array.isArray(group[q])) continue;
+                    const qKey = String(q).toUpperCase();
                     for (const s of group[q]) {
                         if (!s || !s.token) continue;
                         const raw = String(s.label || (isDl ? "Download" : "Stream"));
                         const low = raw.toLowerCase();
+                        if (low.includes("mega")) continue; // Mega needs native decrypt proxy
+
                         let name = (isDl ? "[DL] " : "") + raw.charAt(0).toUpperCase() + raw.slice(1);
                         if (s.version === "dub") name += " (مدبلج)";
                         if (s.lang && s.lang !== "jp") name += ` [${String(s.lang).toUpperCase()}]`;
-                        let prio = (qRank[q] || 0) + (isDl ? 0 : 1000);
-                        if (low.includes("mega")) prio -= 50000;
-                        if (prefQ !== "Auto" && q.toUpperCase() === prefQ.toUpperCase()) prio += 10000;
-                        if (prefS !== "Any Server" && name.toLowerCase().includes(prefS.toLowerCase())) prio += 5000;
-                        cands.push({ token: String(s.token), download: isDl, label: `${name} - ${q}`, prio });
+
+                        let sPrio = isDl ? 0 : 100;
+                        if (prefS !== "Any Server" && name.toLowerCase().includes(prefS.toLowerCase())) sPrio += 500;
+                        if (low.includes("4shared") || low.includes("mp4upload") || low.includes("ok") || low.includes("dailymotion")) sPrio += 50;
+                        if (low.includes("hgcloud") || low.includes("streamwish") || low.includes("yona")) sPrio += 30;
+                        if (low.includes("videa")) sPrio -= 20;
+
+                        if (!tiers[qKey]) tiers[qKey] = [];
+                        tiers[qKey].push({ token: String(s.token), download: isDl, quality: qKey, label: `${name} - ${qKey}`, sPrio });
                     }
                 }
             };
 
             collect(data.players || data.streams, false);
-            if (cands.length === 0) {
+            if (Object.keys(tiers).length === 0) {
                 collect(data.downloads || data.files, true);
             }
-            if (cands.length === 0) {
-                return [this.diagRow(`0 tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`)];
+
+            const orderedKeys = [];
+            if (prefQ !== "Auto" && tiers[prefQ.toUpperCase()]) orderedKeys.push(prefQ.toUpperCase());
+            for (const k of tierOrder) {
+                if (tiers[k] && orderedKeys.indexOf(k) === -1) orderedKeys.push(k);
+            }
+            for (const k in tiers) {
+                if (orderedKeys.indexOf(k) === -1) orderedKeys.push(k);
+            }
+            for (const k of orderedKeys) {
+                tiers[k].sort((a, b) => b.sPrio - a.sPrio);
             }
 
-            cands.sort((a, b) => b.prio - a.prio);
-            const selected = cands.slice(0, 5);
-            diag.push(`ok(${sess.mode}) cands=${cands.length}`);
+            // Round-robin pick up to 6 candidates across all available quality tiers
+            const selected = [];
+            let round = 0;
+            while (selected.length < 6) {
+                let added = false;
+                for (const k of orderedKeys) {
+                    if (round < tiers[k].length && selected.length < 6) {
+                        selected.push(tiers[k][round]);
+                        added = true;
+                    }
+                }
+                if (!added) break;
+                round++;
+            }
+
+            if (selected.length === 0) {
+                return [this.diagRow(`0 playable tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`)];
+            }
+            diag.push(`ok(${sess.mode}) tiers=${orderedKeys.join("/")}`);
 
             const targets = [];
             for (let idx = 0; idx < selected.length; idx++) {
                 const item = selected[idx];
-                if (idx > 0) await this.sleep(350);
+                if (idx > 0) await this.sleep(300);
 
                 const kind = item.download ? "download" : "stream";
                 const authUrl = `${this.baseUrl}/watch/${kind}-source/${item.token}`;
@@ -518,14 +608,39 @@ class DefaultExtension extends MProvider {
                 const loc = this.getHeader(gRes.headers, "location");
                 const finalU = this.getResUrl(gRes);
                 let hosterUrl = loc ? this.absUrl(loc) : "";
-                if (!hosterUrl && finalU && !finalU.includes("/watch/")) hosterUrl = this.absUrl(finalU);
-                if (!hosterUrl && gRes.body) {
-                    const el = new Document(gRes.body).selectFirst("iframe[src], iframe[data-src], video[src], source[src]");
-                    if (el) hosterUrl = this.absUrl(el.attr("src") || el.attr("data-src") || el.getSrc || "");
+                let directMediaUrl = "";
+
+                if (!hosterUrl && finalU && !finalU.includes("/watch/")) {
+                    hosterUrl = this.absUrl(finalU);
                 }
 
-                diag.push(`${item.label}: u=${uCall.res.statusCode} g=${gRes.statusCode} h=${hosterUrl ? this.getHost(hosterUrl) : "none"}`);
-                targets.push({ hosterUrl, body: gRes.body || "", finalU: finalU || hosterUrl || gUrl, label: item.label });
+                // Separate <iframe> wrappers from direct <video>/<source> media streams
+                if (!hosterUrl && gRes.body) {
+                    const gDoc = new Document(gRes.body);
+                    const ifrEl = gDoc.selectFirst("iframe[src], iframe[data-src]");
+                    if (ifrEl) {
+                        hosterUrl = this.absUrl(ifrEl.attr("src") || ifrEl.attr("data-src") || "");
+                    } else {
+                        const medEl = gDoc.selectFirst("source[src], video[src]");
+                        if (medEl) {
+                            directMediaUrl = this.absUrl(medEl.attr("src") || medEl.getSrc || "");
+                        }
+                    }
+                }
+
+                const titleSnip = (gRes.body || "").match(/<title[^>]*>([^<]{1,40})/i);
+                const infoTag = directMediaUrl
+                    ? `media=${this.getHost(directMediaUrl)}`
+                    : (hosterUrl ? `h=${this.getHost(hosterUrl)}` : `t=${titleSnip ? titleSnip[1].trim() : "none"}`);
+                diag.push(`${item.label}: g=${gRes.statusCode} ${infoTag}`);
+
+                targets.push({
+                    hosterUrl,
+                    directMediaUrl,
+                    body: gRes.body || "",
+                    finalU: finalU || hosterUrl || gUrl,
+                    label: item.label
+                });
             }
 
             const withTimeout = (p, ms) => (typeof setTimeout === "function"
@@ -533,6 +648,17 @@ class DefaultExtension extends MProvider {
                 : p);
 
             const extracted = await Promise.all(targets.map((t) => withTimeout((async () => {
+                if (t.directMediaUrl) {
+                    if (t.directMediaUrl.includes(".m3u8")) {
+                        return await this.expandHls(t.directMediaUrl, t.label, { "User-Agent": this.ua }, { "User-Agent": this.ua });
+                    }
+                    return [{
+                        url: t.directMediaUrl,
+                        quality: t.label,
+                        originalUrl: t.directMediaUrl,
+                        headers: { "User-Agent": this.ua }
+                    }];
+                }
                 let out = [];
                 if (t.hosterUrl && !t.hosterUrl.includes("/watch/")) out = await this.extractHoster(t.hosterUrl, t.label);
                 if ((!out || out.length === 0) && t.body) out = await this.extractFromBody(t.body, t.finalU, t.label);
@@ -550,6 +676,31 @@ class DefaultExtension extends MProvider {
                 }
             }
             if (videos.length === 0) return diag.slice(0, 6).map((d) => this.diagRow(d));
+
+            const getQRank = (qStr) => {
+                const q = String(qStr || "").toLowerCase();
+                if (q.includes("2160") || q.includes("4k")) return 2160;
+                if (q.includes("1080") || q.includes("fhd")) return 1080;
+                if (q.includes("720") || q.includes("hd")) return 720;
+                if (q.includes("480") || q.includes("sd")) return 480;
+                if (q.includes("360")) return 360;
+                if (q.includes("auto")) return 1;
+                return 0;
+            };
+
+            const score = (v) => {
+                let s = getQRank(v.quality);
+                const low = String(v.quality || "").toLowerCase();
+                const pq = prefQ.toLowerCase();
+                const ps = prefS.toLowerCase();
+                if (pq !== "auto" && (low.includes(pq) || (pq === "fhd" && low.includes("1080")) || (pq === "hd" && low.includes("720")) || (pq === "sd" && low.includes("480")))) {
+                    s += 10000;
+                }
+                if (ps !== "any server" && ps !== "any" && low.includes(ps)) s += 5000;
+                return s;
+            };
+
+            videos.sort((a, b) => score(b) - score(a));
             return videos;
         } catch (err) {
             return [this.diagRow(`FATAL: ${String(err).substring(0, 120)}`)];
@@ -560,6 +711,10 @@ class DefaultExtension extends MProvider {
         const host = this.getHost(url);
         const wish = ["streamwish", "hgcloud.to", "hgplaycdn.com", "hglamioz.com", "niramirus.com", "playnixes.com", "medixiru.com", "hanerix.com", "audinifer.com", "vibuxer.com", "masukestin.com", "lulustream", "lulu"];
         try {
+            // Direct 4shared CDN media links must play directly, not be scraped as HTML
+            if (/^dc\d+\.4shared\.com$/i.test(host) || (host.includes("4shared") && (url.includes("/download/") || url.includes("/img/")))) {
+                return [{ url, quality: label, originalUrl: url, headers: { "User-Agent": this.ua } }];
+            }
             if (host.includes("yonaplay")) return await this.extractYonaplay(url, label);
             for (const w of wish) {
                 if (host.includes(w) || url.includes(w)) {
@@ -575,7 +730,10 @@ class DefaultExtension extends MProvider {
             if (host.includes("mediafire")) return await this.extractMediafire(url, label);
             if (/dood|ds2play|d000d/i.test(host)) return await this.extractDood(url, label);
             if (host.includes("streamtape") || host.includes("strtape")) return await this.extractStreamtape(url, label);
-            if (url.includes(".m3u8") || url.includes(".mp4") || url.includes(".mkv")) {
+            if (url.includes(".m3u8")) {
+                return await this.expandHls(url, label, this.getHeaders(url), { "User-Agent": this.ua });
+            }
+            if (url.includes(".mp4") || url.includes(".mkv")) {
                 return [{ url, quality: label, originalUrl: url, headers: this.getHeaders(url) }];
             }
             const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
@@ -590,28 +748,47 @@ class DefaultExtension extends MProvider {
         if (!html || typeof html !== "string") return [];
         if (html.includes("go_to_player(")) return await this.parseYonaplay(html, label);
         if (html.includes('id="downloadButton"') && html.includes("mediafire")) return this.parseMediafire(html, label);
-        if (html.includes("_xt") && html.includes("videa")) {
-            const vm = (pageUrl + " " + html).match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([A-Za-z0-9_-]{8,})/);
+
+        // Videa body match (works even when pageUrl is still stream-gate)
+        if (html.includes("_xt")) {
+            const vm = (pageUrl + " " + html).match(/(?:[?&]v=|player\/v\/|videok\/[^\s"'<>]+-)([A-Za-z0-9]{10,})/)
+                || html.match(/(?:video_id|static_id|data-v)["'\s:=]+([A-Za-z0-9]{10,})/i);
             if (vm) return await this.parseVidea(html, vm[1], label);
         }
+
         if (html.includes("player.src(") || html.includes("mp4upload")) {
             const r = this.parseMp4Upload(html, label);
             if (r.length) return r;
         }
-        if (html.includes("eval(function(p,a,c,k,e,d)")) {
+        if (/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)/.test(html)) {
             const r = await this.parseStreamWish(html, pageUrl, label);
             if (r.length) return r;
         }
         if (html.includes("ondemandHls") || html.includes("hlsManifestUrl")) {
-            const r = this.parseOkru(html, label);
+            const r = await this.parseOkru(html, label);
             if (r.length) return r;
         }
         if (html.includes("robotlink")) {
             const r = this.parseStreamtape(html, label);
             if (r.length) return r;
         }
+
+        // Follow JS / meta-refresh redirects used by hgcloud.to mirrors
+        const redirM = html.match(/(?:window\.location(?:\.href)?\s*=\s*|location\.replace\s*\(\s*|http-equiv=["']refresh["'][^>]*url=)["']?(https?:\/\/[^"'\s<>]+)/i);
+        if (redirM && !redirM[1].includes("/watch/")) {
+            return await this.extractHoster(redirM[1], label);
+        }
+
+        // Direct <source> / .m3u8 / .mp4 fallback
+        const srcM = html.match(/<source[^>]*src=["'](https?:\/\/[^"']+)["']/i);
+        if (srcM) {
+            return [{ url: srcM[1], quality: label, originalUrl: srcM[1], headers: { "User-Agent": this.ua } }];
+        }
         const dm = html.replace(/\\\//g, "/").match(/https?:\/\/[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/i);
         if (dm && !/\.vtt|\.srt|trailer|promo|ads/i.test(dm[0])) {
+            if (dm[0].includes(".m3u8")) {
+                return await this.expandHls(dm[0], label, { "User-Agent": this.ua, "Referer": pageUrl || `${this.baseUrl}/` }, { "User-Agent": this.ua });
+            }
             return [{ url: dm[0], quality: label, originalUrl: dm[0], headers: { "User-Agent": this.ua, "Referer": pageUrl || `${this.baseUrl}/` } }];
         }
         return [];
@@ -670,7 +847,13 @@ class DefaultExtension extends MProvider {
         if (!master) return [];
         const pHost = this.getHost(pageUrl) || "hgplaycdn.com";
         if (master.startsWith("/")) master = "https://" + pHost + master;
-        return [{ url: master, quality: `${label} (HLS)`, originalUrl: master, headers: { "User-Agent": this.ua, "Referer": `https://${pHost}/` } }];
+        const plHdrs = {
+            "User-Agent": this.ua,
+            "Accept": "*/*",
+            "Origin": `https://${pHost}`,
+            "Referer": `https://${pHost}/`
+        };
+        return await this.expandHls(master, label, plHdrs, { "User-Agent": this.ua });
     }
 
     async extractMp4Upload(url, label) {
@@ -694,7 +877,7 @@ class DefaultExtension extends MProvider {
         const rm = script.match(/\bHEIGHT=(\d+)/i);
         return [{
             url: sm[1],
-            quality: `${label} (${rm ? rm[1] + "p" : "MP4"})`,
+            quality: `${label} - ${rm ? rm[1] + "p" : "MP4"}`,
             originalUrl: sm[1],
             headers: { "User-Agent": this.ua, "Referer": "https://mp4upload.com/" }
         }];
@@ -703,7 +886,7 @@ class DefaultExtension extends MProvider {
     async extractVidea(url, label) {
         const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
         if (!c.ok || c.res.statusCode !== 200) return [];
-        const vm = url.match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([^?#&]+)/);
+        const vm = url.match(/(?:[?&]v=|player\/v\/|videok\/[^\s"'<>]+-)([A-Za-z0-9]{10,})/);
         return vm ? await this.parseVidea(c.res.body, vm[1], label) : [];
     }
 
@@ -721,7 +904,7 @@ class DefaultExtension extends MProvider {
         let seed = "";
         for (let i = 0; i < 8; i++) seed += chars.charAt(Math.floor(Math.random() * chars.length));
         const xCall = await this.safeGet(new Client(), `https://videa.hu/player/xml?v=${videoId}&_s=${seed}&_t=${resStr.substring(0, 16)}`, {
-            "User-Agent": this.ua, "Referer": `${this.baseUrl}/`
+            "User-Agent": this.ua, "Referer": "https://videa.hu/"
         });
         if (!xCall.ok || xCall.res.statusCode !== 200) return [];
         let xml = xCall.res.body;
@@ -757,26 +940,29 @@ class DefaultExtension extends MProvider {
                 const hm = xml.match(new RegExp(`<hash_value_${n}>([^<]+)<\\/hash_value_${n}>`));
                 if (hm) vu += (vu.includes("?") ? "&" : "?") + `md5=${hm[1].trim()}&expires=${em[1]}`;
             }
-            out.push({ url: vu, quality: `${label} (${n})`, originalUrl: vu, headers: { "User-Agent": this.ua } });
+            out.push({ url: vu, quality: `${label} - ${n}`, originalUrl: vu, headers: { "User-Agent": this.ua } });
         }
         return out;
     }
 
     async extractOkru(url, label) {
         const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": "https://ok.ru/" });
-        return (c.ok && c.res.statusCode === 200) ? this.parseOkru(c.res.body, label) : [];
+        return (c.ok && c.res.statusCode === 200) ? await this.parseOkru(c.res.body, label) : [];
     }
 
-    parseOkru(html, label) {
+    async parseOkru(html, label) {
         const u = html.replace(/&quot;/g, '"').replace(/\\u0026/g, "&").replace(/\\\//g, "/").replace(/\\"/g, '"');
         const out = [];
-        const hm = u.match(/"(?:hlsManifestUrl|ondemandHls)"\s*:\s*"(https?:\/\/[^"]+)"/);
-        if (hm) out.push({ url: hm[1], quality: `${label} (HLS)`, originalUrl: hm[1], headers: { "User-Agent": this.ua, "Referer": "https://ok.ru/" } });
+        const okHdrs = { "User-Agent": this.ua, "Referer": "https://ok.ru/" };
         const re = /"name"\s*:\s*"(full|hd|sd|low)"\s*,\s*"url"\s*:\s*"(https?:\/\/[^"]+)"/g;
         const map = { full: "1080p", hd: "720p", sd: "480p", low: "360p" };
         let m;
         while ((m = re.exec(u)) !== null) {
-            out.push({ url: m[2], quality: `${label} (${map[m[1]] || m[1]})`, originalUrl: m[2], headers: { "User-Agent": this.ua, "Referer": "https://ok.ru/" } });
+            out.push({ url: m[2], quality: `${label} - ${map[m[1]] || m[1]}`, originalUrl: m[2], headers: okHdrs });
+        }
+        if (out.length === 0) {
+            const hm = u.match(/"(?:hlsManifestUrl|ondemandHls)"\s*:\s*"(https?:\/\/[^"]+)"/);
+            if (hm) return await this.expandHls(hm[1], label, okHdrs, okHdrs);
         }
         return out;
     }
@@ -791,7 +977,9 @@ class DefaultExtension extends MProvider {
         try {
             const q = JSON.parse(c.res.body).qualities;
             const mu = q && q.auto && q.auto[0] && q.auto[0].url ? q.auto[0].url.replace(/\\\//g, "/") : "";
-            if (mu) return [{ url: mu, quality: `${label} (Auto)`, originalUrl: mu, headers: { "User-Agent": this.ua, "Referer": "https://www.dailymotion.com/" } }];
+            if (!mu) return [];
+            const dmHdrs = { "User-Agent": this.ua, "Referer": "https://www.dailymotion.com/" };
+            return await this.expandHls(mu, label, dmHdrs, dmHdrs);
         } catch (e) {}
         return [];
     }
@@ -799,7 +987,7 @@ class DefaultExtension extends MProvider {
     async extractFourShared(url, label) {
         const c = await this.safeGet(new Client(), url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
         if (!c.ok || c.res.statusCode !== 200) return [];
-        const srcEl = new Document(c.res.body).selectFirst("source");
+        const srcEl = new Document(c.res.body).selectFirst("source[src], video[src]");
         let vu = srcEl ? (srcEl.attr("src") || "") : "";
         if (!vu) {
             const m = c.res.body.match(/<source[^>]*src=["']([^"']+)["']/i);
@@ -861,4 +1049,4 @@ class DefaultExtension extends MProvider {
         }];
     }
 }
-// END OF WITANIME v0.0.29
+// END OF WITANIME v0.0.30
