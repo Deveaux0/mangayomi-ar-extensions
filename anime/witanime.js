@@ -6,32 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.39",
+    "version": "0.0.40",
     "pkgPath": "",
-    "notes": "Temporary diagnostic build to inspect AnymeX Client signature and Hgcloud 819-byte gate response on iOS",
-    "preferences": [
-        {
-            "key": "pref_quality",
-            "name": "Preferred Quality",
-            "type": "List",
-            "list": ["4K", "FHD", "HD", "Auto"],
-            "value": "FHD"
-        },
-        {
-            "key": "pref_server",
-            "name": "Preferred Server",
-            "type": "List",
-            "list": ["Any Server", "Videa", "Mp4Upload", "Hgcloud", "Ok.ru", "Dailymotion", "Yonaplay", "Dood", "Streamtape"],
-            "value": "Any Server"
-        },
-        {
-            "key": "pref_debug",
-            "name": "Debug Mode",
-            "type": "List",
-            "list": ["Off", "On"],
-            "value": "On"
-        }
-    ]
+    "notes": "Add working getSourcePreferences() menu, turn Debug Mode off by default, and prioritize working servers ahead of hgcloud.to"
 }];
 
 class DefaultExtension extends MProvider {
@@ -164,7 +141,7 @@ class DefaultExtension extends MProvider {
         const suffix = typeof idx === "number" ? `-${idx}` : "";
         return {
             url: `${this.baseUrl}/debug${suffix}.mp4`,
-            quality: `[v39] ${msg}`,
+            quality: `[v40] ${msg}`,
             originalUrl: `${this.baseUrl}/debug${suffix}.mp4`,
             headers: { "User-Agent": this.ua }
         };
@@ -594,12 +571,13 @@ class DefaultExtension extends MProvider {
                 data = data.data;
             }
 
-            let prefQ = "FHD", prefS = "Any Server";
-            const debugOn = true;
+            let prefQ = "FHD", prefS = "Any Server", debugOn = false;
             try {
                 const p = new SharedPreferences();
                 prefQ = p.get("pref_quality") || "FHD";
                 prefS = p.get("pref_server") || "Any Server";
+                const rawDbg = p.get("pref_debug");
+                debugOn = rawDbg === true || String(rawDbg || "").toLowerCase() === "true" || String(rawDbg || "").toLowerCase() === "on";
             } catch (e) {}
 
             const bestByServer = {};
@@ -609,14 +587,15 @@ class DefaultExtension extends MProvider {
             const prefQLow = prefQ.toLowerCase();
             const prefResTarget = prefQLow === "4k" ? 2160 : (prefQLow === "fhd" ? 1080 : (prefQLow === "hd" ? 720 : 0));
 
+            // Rank body-extractable servers ahead of hgcloud.to so iOS never wastes a slot before working hosts
             const hosterReliability = (low) => {
                 if (low.includes("videa")) return 100;
                 if (low.includes("mp4upload")) return 95;
-                if (low.includes("hgcloud") || low.includes("streamwish")) return 90;
-                if (low.includes("ok")) return 85;
-                if (low.includes("dailymotion")) return 80;
-                if (low.includes("yona")) return 75;
-                if (low.includes("dood") || low.includes("streamtape")) return 60;
+                if (low.includes("ok")) return 90;
+                if (low.includes("dailymotion")) return 85;
+                if (low.includes("yona")) return 80;
+                if (low.includes("dood") || low.includes("streamtape")) return 70;
+                if (low.includes("hgcloud") || low.includes("streamwish")) return 40;
                 return 50;
             };
 
@@ -732,16 +711,7 @@ class DefaultExtension extends MProvider {
             if (selected.length === 0) {
                 return [this.diagRow(`0 playable tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`, 0)];
             }
-
-            let clientInfo = "undef";
-            if (typeof Client !== "undefined") {
-                const cStr = String(Client).replace(/\s+/g, " ");
-                const proto = Client.prototype ? Object.getOwnPropertyNames(Client.prototype).join(",") : "";
-                clientInfo = cStr.includes("[native code]")
-                    ? `native proto=[${proto}]`
-                    : `${cStr.substring(0, 140)} proto=[${proto}]`;
-            }
-            diag.push(`Client=${clientInfo}`);
+            diag.push(`ok(${sess.mode}) sel=${selected.map((x) => x.label).join("|")}`);
 
             const targets = [];
             let hitRateLimit = false;
@@ -784,36 +754,28 @@ class DefaultExtension extends MProvider {
                 );
 
                 let gCall = null;
-                let dNote = "skip";
-                let rNote = "-";
                 if (dartNoRedir) {
                     const dCall = await this.safeGet(dartNoRedir, gUrl, gHdrs);
                     if (dCall.ok && dCall.res.statusCode === 429) {
-                        diag.push(`${item.displayName}: d=429 (stopped)`);
+                        diag.push(`${item.displayName}: gate=429 (stopped)`);
                         hitRateLimit = true;
                         break;
                     }
-                    dNote = dCall.ok
-                        ? `${dCall.res.statusCode}/${this.getHost(this.getHeader(dCall.res.headers, "location")) || "noLoc"}`
-                        : `err:${dCall.error.substring(0, 25)}`;
                     if (isOkGate(dCall)) gCall = dCall;
                 }
                 if (!gCall) {
                     const rCall = await this.safeGet(sess.noRedir, gUrl, gHdrs);
                     if (rCall.ok && rCall.res.statusCode === 429) {
-                        diag.push(`${item.displayName}: d=${dNote} r=429 (stopped)`);
+                        diag.push(`${item.displayName}: gate=429 (stopped)`);
                         hitRateLimit = true;
                         break;
                     }
-                    rNote = rCall.ok
-                        ? `${rCall.res.statusCode}/${this.getHost(this.getHeader(rCall.res.headers, "location")) || "noLoc"}`
-                        : `err:${rCall.error.substring(0, 25)}`;
                     if (rCall.ok) {
                         gCall = rCall;
                     } else if (sess.noRedir !== sess.client) {
                         const fCall = await this.safeGet(sess.client, gUrl, gHdrs);
                         if (fCall.ok && fCall.res.statusCode === 429) {
-                            diag.push(`${item.displayName}: d=${dNote} f=429`);
+                            diag.push(`${item.displayName}: gate=429 (stopped)`);
                             hitRateLimit = true;
                             break;
                         }
@@ -821,7 +783,7 @@ class DefaultExtension extends MProvider {
                     }
                 }
                 if (!gCall || !gCall.ok) {
-                    diag.push(`${item.displayName}: d=${dNote} r=${rNote}`);
+                    diag.push(`${item.displayName}: gate failed`);
                     continue;
                 }
 
@@ -847,24 +809,12 @@ class DefaultExtension extends MProvider {
                     }
                 }
 
-                if (item.displayName.toLowerCase().includes("hgcloud")) {
-                    let reqTxt = "";
-                    try { reqTxt = JSON.stringify(gRes.request || {}).substring(0, 160); } catch (e) { reqTxt = Object.keys(gRes.request || {}).join(","); }
-                    const hKeys = Object.keys(gRes.headers || {}).join(",");
-                    const srv = this.getHeader(gRes.headers, "server");
-                    const cleanB = gBody.replace(/\s+/g, " ");
-                    diag.push(`HG req=${reqTxt}`);
-                    diag.push(`HG hdr=[${hKeys}] srv=${srv}`);
-                    diag.push(`HG b1=${cleanB.substring(0, 160)}`);
-                    diag.push(`HG b2=${cleanB.substring(160, 320)}`);
-                    diag.push(`HG b3=${cleanB.substring(320, 480)}`);
-                }
-
                 targets.push({
                     hosterUrl,
                     body: gBody,
                     finalU: finalU || hosterUrl || gUrl,
-                    meta: item
+                    meta: item,
+                    status: gRes.statusCode
                 });
             }
 
@@ -881,6 +831,11 @@ class DefaultExtension extends MProvider {
                     out = await this.extractFromBody(t.body, t.finalU, t.meta.displayName);
                 }
                 const list = Array.isArray(out) ? out : [];
+                if (debugOn) {
+                    const isSpinner = !t.hosterUrl && t.body.includes("<title>Loading...</title>") && t.body.includes("/main.js");
+                    const note = isSpinner ? "hgcloud spinner (redirect hidden by app)" : `g=${t.status} h=${t.hosterUrl ? this.getHost(t.hosterUrl) : "body"} ext=${list.length}`;
+                    diag.push(`${t.meta.displayName}: ${note}`);
+                }
                 return list.map((v) => {
                     if (!v || !v.url) return null;
                     const explicitRes = this.parseExplicitRes(v.quality);
@@ -917,7 +872,7 @@ class DefaultExtension extends MProvider {
 
             if (allEntries.length === 0) {
                 if (hitRateLimit) return [this.rateLimitRow("server unlock")];
-                return diag.slice(0, 8).map((d, i) => this.diagRow(d, i));
+                return diag.slice(0, 6).map((d, i) => this.diagRow(d, i));
             }
 
             const hdPlus = allEntries.filter((e) => !e.is4s && (e.resNum === 0 || e.resNum >= 720));
@@ -963,7 +918,7 @@ class DefaultExtension extends MProvider {
 
             const outVideos = finalEntries.map((e) => e.video);
             if (debugOn) {
-                for (let i = 0; i < diag.length && i < 8; i++) {
+                for (let i = 0; i < diag.length && i < 6; i++) {
                     outVideos.push(this.diagRow(diag[i], i));
                 }
             }
@@ -1016,6 +971,7 @@ class DefaultExtension extends MProvider {
 
     async extractFromBody(html, pageUrl, label) {
         if (!html || typeof html !== "string") return [];
+        if (html.includes("<title>Loading...</title>") && html.includes("/main.js")) return [];
         if (html.includes("go_to_player(")) return await this.parseYonaplay(html, label);
         if (html.includes('id="downloadButton"') && html.includes("mediafire")) return this.parseMediafire(html, label);
 
@@ -1126,7 +1082,6 @@ class DefaultExtension extends MProvider {
                 const block = p.substring(start, end + 1);
                 try {
                     const obj = JSON.parse(block);
-                    // Prefer hls2 (works even if iOS player strips Referer) before hls3/hls4
                     if (obj.hls2) candidates.push(obj.hls2);
                     if (obj.hls3) candidates.push(obj.hls3);
                     if (obj.hls4) candidates.push(obj.hls4);
@@ -1405,5 +1360,38 @@ class DefaultExtension extends MProvider {
             ]
         }];
     }
+
+    getSourcePreferences() {
+        return [
+            {
+                key: "pref_quality",
+                listPreference: {
+                    title: "Preferred Quality",
+                    summary: "Choose target video resolution (under 720p is hidden)",
+                    valueIndex: 1,
+                    entries: ["4K", "FHD (1080p)", "HD (720p)", "Auto"],
+                    entryValues: ["4K", "FHD", "HD", "Auto"]
+                }
+            },
+            {
+                key: "pref_server",
+                listPreference: {
+                    title: "Preferred Server",
+                    summary: "Prioritize a specific server at the top of the list",
+                    valueIndex: 0,
+                    entries: ["Any Server", "Videa", "Mp4Upload", "Ok.ru", "Dailymotion", "Yonaplay", "Dood", "Streamtape", "Hgcloud"],
+                    entryValues: ["Any Server", "Videa", "Mp4Upload", "Ok.ru", "Dailymotion", "Yonaplay", "Dood", "Streamtape", "Hgcloud"]
+                }
+            },
+            {
+                key: "pref_debug",
+                switchPreferenceCompat: {
+                    title: "Debug Mode",
+                    summary: "Append diagnostic rows at the bottom of the server list",
+                    value: false
+                }
+            }
+        ];
+    }
 }
-// END OF WITANIME v0.0.39
+// END OF WITANIME v0.0.40
