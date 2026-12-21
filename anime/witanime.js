@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.33",
+    "version": "0.0.34",
     "pkgPath": "",
-    "notes": "One best >=720p stream per unique server, fix resolution sorting bug, prioritize unique player hosters, and harden Hgcloud HLS fallback",
+    "notes": "Race StreamWish/Hgcloud HLS manifests with 5s timeout to prevent stalled nodes from blocking other servers",
     "preferences": [
         {
             "key": "pref_quality",
@@ -99,6 +99,24 @@ class DefaultExtension extends MProvider {
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
+    withTimeout(promise, ms, fallbackVal) {
+        if (typeof setTimeout !== "function") return promise;
+        let timerId = null;
+        const guard = new Promise((resolve) => {
+            timerId = setTimeout(() => resolve(fallbackVal), ms);
+        });
+        return Promise.race([
+            promise.then((v) => {
+                if (timerId !== null) clearTimeout(timerId);
+                return v;
+            }, () => {
+                if (timerId !== null) clearTimeout(timerId);
+                return fallbackVal;
+            }),
+            guard
+        ]);
+    }
+
     async safeGet(client, url, headers) {
         try {
             return { ok: true, res: await client.get(url, headers) };
@@ -129,7 +147,7 @@ class DefaultExtension extends MProvider {
     diagRow(msg) {
         return {
             url: `${this.baseUrl}/debug.mp4`,
-            quality: `[v33] ${msg}`,
+            quality: `[v34] ${msg}`,
             originalUrl: `${this.baseUrl}/debug.mp4`,
             headers: { "User-Agent": this.ua }
         };
@@ -213,7 +231,6 @@ class DefaultExtension extends MProvider {
         return 0;
     }
 
-    // Parse explicit pixel height (e.g. 240p, 1080p) before checking tier labels
     parseExplicitRes(str) {
         const s = String(str || "");
         const pm = s.match(/(\d{3,4})\s*p\b/i);
@@ -222,14 +239,9 @@ class DefaultExtension extends MProvider {
         return 0;
     }
 
-    async expandHls(masterUrl, label, fetchHeaders, playHeaders) {
-        const plCall = await this.safeGet(new Client(), masterUrl, fetchHeaders || { "User-Agent": this.ua, "Accept": "*/*" });
-        if (!plCall.ok || plCall.res.statusCode !== 200) return [];
+    parseHlsManifest(body, masterUrl, label, headersOut) {
+        if (!body || !body.includes("#EXTM3U")) return [];
 
-        const body = plCall.res.body || "";
-        if (!body.includes("#EXTM3U")) return [];
-
-        const headersOut = playHeaders || fetchHeaders || { "User-Agent": this.ua };
         const autoItem = {
             url: masterUrl,
             quality: `${label} - Auto`,
@@ -279,8 +291,19 @@ class DefaultExtension extends MProvider {
             });
         }
 
-        if (videos.length === 0) return [autoItem];
-        return videos;
+        return videos.length > 0 ? videos : [autoItem];
+    }
+
+    async expandHls(masterUrl, label, fetchHeaders, playHeaders, timeoutMs) {
+        const client = new Client();
+        const call = await this.withTimeout(
+            this.safeGet(client, masterUrl, fetchHeaders || { "User-Agent": this.ua, "Accept": "*/*" }),
+            timeoutMs || 5000,
+            { ok: false, error: "timeout" }
+        );
+        if (!call.ok || !call.res || call.res.statusCode !== 200) return [];
+        const headersOut = playHeaders || fetchHeaders || { "User-Agent": this.ua };
+        return this.parseHlsManifest(call.res.body || "", masterUrl, label, headersOut);
     }
 
     parseCards(doc) {
@@ -533,7 +556,6 @@ class DefaultExtension extends MProvider {
                 prefS = p.get("pref_server") || "Any Server";
             } catch (e) {}
 
-            // Select ONE best >=720p token per unique server so slots give maximum server diversity
             const bestByServer = {};
             const bonusDownloads = [];
             const fallbackLow = [];
@@ -598,7 +620,7 @@ class DefaultExtension extends MProvider {
                 for (const s of playersObj[q]) {
                     if (!s || !s.token) continue;
                     const low = String(s.label || "").toLowerCase();
-                    if (low.includes("mega")) continue; // Mega requires native decrypt proxy
+                    if (low.includes("mega")) continue;
 
                     const item = buildMeta(s, qKey, false);
                     if (low.includes("4shared")) {
@@ -615,7 +637,6 @@ class DefaultExtension extends MProvider {
                 }
             }
 
-            // Collect FHD/HD Mp4Upload downloads as bonus upgrade (or primary if missing from players)
             const dlObj = data.downloads || data.files || {};
             for (const q in dlObj) {
                 if (!Array.isArray(dlObj[q])) continue;
@@ -647,14 +668,12 @@ class DefaultExtension extends MProvider {
                 return b.tierRes - a.tierRes;
             });
 
-            // Up to 5 distinct >=720p servers; bonus FHD download upgrade goes last so it never crowds out other servers
             const selected = uniqueList.slice(0, 5);
             if (selected.length < 5 && bonusDownloads.length > 0) {
                 bonusDownloads.sort((a, b) => b.tierRes - a.tierRes);
                 selected.push(bonusDownloads[0]);
             }
 
-            // Only use <720p or 4shared if no >=720p servers exist on this episode
             if (selected.length === 0) {
                 fallbackLow.sort((a, b) => b.tierRes - a.tierRes || b.rel - a.rel);
                 for (let i = 0; i < fallbackLow.length && selected.length < 3; i++) selected.push(fallbackLow[i]);
@@ -744,11 +763,7 @@ class DefaultExtension extends MProvider {
                 });
             }
 
-            const withTimeout = (p, ms) => (typeof setTimeout === "function"
-                ? Promise.race([p, new Promise((r) => setTimeout(() => r([]), ms))])
-                : p);
-
-            const extracted = await Promise.all(targets.map((t) => withTimeout((async () => {
+            const extracted = await Promise.all(targets.map((t) => this.withTimeout((async () => {
                 let out = [];
                 if (t.hosterUrl && !t.hosterUrl.includes("/watch/")) {
                     out = await this.extractHoster(t.hosterUrl, t.meta.displayName);
@@ -778,7 +793,7 @@ class DefaultExtension extends MProvider {
                         rel: t.meta.rel
                     };
                 }).filter(Boolean);
-            })(), 12000)));
+            })(), 12000, [])));
 
             const allEntries = [];
             const seenUrl = {};
@@ -795,11 +810,9 @@ class DefaultExtension extends MProvider {
                 return diag.slice(0, 6).map((d) => this.diagRow(d));
             }
 
-            // Strictly drop anything below 720p (and 4shared previews) unless nothing >=720p exists
             const hdPlus = allEntries.filter((e) => !e.is4s && (e.resNum === 0 || e.resNum >= 720));
             const pool = hdPlus.length > 0 ? hdPlus : allEntries;
 
-            // Keep exactly ONE best stream per unique server
             const byServer = {};
             for (const e of pool) {
                 if (!byServer[e.serverKey]) {
@@ -872,7 +885,7 @@ class DefaultExtension extends MProvider {
             if (/dood|ds2play|d000d/i.test(host)) return await this.extractDood(url, label);
             if (host.includes("streamtape") || host.includes("strtape")) return await this.extractStreamtape(url, label);
             if (url.includes(".m3u8")) {
-                return await this.expandHls(url, label, this.getHeaders(url), { "User-Agent": this.ua });
+                return await this.expandHls(url, label, this.getHeaders(url), { "User-Agent": this.ua }, 5000);
             }
             if (url.includes(".mp4") || url.includes(".mkv")) {
                 return [{ url, quality: label, originalUrl: url, headers: this.getHeaders(url) }];
@@ -946,7 +959,7 @@ class DefaultExtension extends MProvider {
         const dm = html.replace(/\\\//g, "/").match(/https?:\/\/[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/i);
         if (dm && !/\.vtt|\.srt|trailer|promo|ads/i.test(dm[0])) {
             if (dm[0].includes(".m3u8")) {
-                return await this.expandHls(dm[0], label, { "User-Agent": this.ua, "Referer": pageUrl || `${this.baseUrl}/` }, { "User-Agent": this.ua });
+                return await this.expandHls(dm[0], label, { "User-Agent": this.ua, "Referer": pageUrl || `${this.baseUrl}/` }, { "User-Agent": this.ua }, 5000);
             }
             return [{ url: dm[0], quality: label, originalUrl: dm[0], headers: { "User-Agent": this.ua, "Referer": pageUrl || `${this.baseUrl}/` } }];
         }
@@ -997,11 +1010,11 @@ class DefaultExtension extends MProvider {
                 const block = p.substring(start, end + 1);
                 try {
                     const obj = JSON.parse(block);
-                    if (obj.hls2) candidates.push(obj.hls2);
                     if (obj.hls3) candidates.push(obj.hls3);
+                    if (obj.hls2) candidates.push(obj.hls2);
                     if (obj.hls4) candidates.push(obj.hls4);
                 } catch (e) {
-                    const keys = ["hls2", "hls3", "hls4"];
+                    const keys = ["hls3", "hls2", "hls4"];
                     for (const key of keys) {
                         const rm = block.match(new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`, "i"));
                         if (rm) candidates.push(rm[1]);
@@ -1021,12 +1034,22 @@ class DefaultExtension extends MProvider {
             "Referer": `https://${pHost}/`
         };
 
+        const urls = [];
+        const seen = {};
         for (let i = 0; i < candidates.length; i++) {
             let master = String(candidates[i] || "").replace(/\\\//g, "/");
             if (!master) continue;
             if (master.startsWith("/")) master = `https://${pHost}${master}`;
-            const expanded = await this.expandHls(master, label, plHdrs, plHdrs);
-            if (expanded.length > 0) return expanded;
+            if (seen[master]) continue;
+            seen[master] = true;
+            urls.push(master);
+        }
+
+        const results = await Promise.all(
+            urls.map((master) => this.expandHls(master, label, plHdrs, plHdrs, 5000))
+        );
+        for (let i = 0; i < results.length; i++) {
+            if (Array.isArray(results[i]) && results[i].length > 0) return results[i];
         }
         return [];
     }
@@ -1178,7 +1201,7 @@ class DefaultExtension extends MProvider {
         }
         if (out.length === 0) {
             const hm = u.match(/"(?:hlsManifestUrl|ondemandHls)"\s*:\s*"(https?:\/\/[^"]+)"/);
-            if (hm) return await this.expandHls(hm[1], label, okHdrs, okHdrs);
+            if (hm) return await this.expandHls(hm[1], label, okHdrs, okHdrs, 5000);
         }
         return out;
     }
@@ -1195,7 +1218,7 @@ class DefaultExtension extends MProvider {
             const mu = q && q.auto && q.auto[0] && q.auto[0].url ? q.auto[0].url.replace(/\\\//g, "/") : "";
             if (!mu) return [];
             const dmHdrs = { "User-Agent": this.ua, "Referer": "https://www.dailymotion.com/" };
-            return await this.expandHls(mu, label, dmHdrs, dmHdrs);
+            return await this.expandHls(mu, label, dmHdrs, dmHdrs, 5000);
         } catch (e) {}
         return [];
     }
@@ -1266,4 +1289,4 @@ class DefaultExtension extends MProvider {
         }];
     }
 }
-// END OF WITANIME v0.0.33
+// END OF WITANIME v0.0.34
