@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.25",
+    "version": "0.0.26",
     "pkgPath": "",
-    "notes": "Rewrite for new witanime.site Laravel/Livewire structure and token gate",
+    "notes": "Fix stream-gate redirect resolution, cookie fallback, Ok.ru/Streamtape extractors, and diagnostics",
     "preferences": [
         {
             "key": "pref_quality",
@@ -21,7 +21,7 @@ const mangayomiSources = [{
             "key": "pref_server",
             "name": "Preferred Server",
             "type": "List",
-            "list": ["Any Server", "Videa", "Yonaplay", "Hgcloud", "StreamWish", "Mp4Upload", "Dailymotion", "Mediafire", "Dood"],
+            "list": ["Any Server", "Videa", "Yonaplay", "Hgcloud", "StreamWish", "Mp4Upload", "Ok.ru", "Dailymotion", "Mediafire", "Dood", "Streamtape"],
             "value": "Any Server"
         }
     ]
@@ -74,9 +74,26 @@ class DefaultExtension extends MProvider {
         return m ? m[1].toLowerCase() : "";
     }
 
+    getHeader(headers, name) {
+        if (!headers || typeof headers !== "object") return "";
+        const target = String(name || "").toLowerCase();
+        for (const k in headers) {
+            if (Object.prototype.hasOwnProperty.call(headers, k) && k.toLowerCase() === target) {
+                return headers[k];
+            }
+        }
+        return "";
+    }
+
+    getResponseUrl(res) {
+        if (!res) return "";
+        if (res.request && res.request.url) return String(res.request.url);
+        if (res.url) return String(res.url);
+        return "";
+    }
+
     extractCookies(headers, cookieMap) {
-        if (!headers) return;
-        const raw = headers["set-cookie"] || headers["Set-Cookie"];
+        const raw = this.getHeader(headers, "set-cookie");
         if (!raw) return;
         const entries = Array.isArray(raw) ? raw : String(raw).split(/,(?=\s*[A-Za-z0-9_\-]+=)/);
         for (let i = 0; i < entries.length; i++) {
@@ -301,13 +318,11 @@ class DefaultExtension extends MProvider {
         const genreEls = doc.select("span.rounded-full");
         for (const el of genreEls) {
             const g = el.text.trim();
-            // Skip episode count pills like "220 حلقة"
             if (g && !/\d+\s*حلقة/.test(g) && genres.indexOf(g) === -1) {
                 genres.push(g);
             }
         }
 
-        // Fallback to JSON-LD metadata if any field was missed
         const ldMatches = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
         for (const block of ldMatches) {
             const inner = block.replace(/<script[^>]*>/i, "").replace(/<\/script>/i, "").trim();
@@ -393,7 +408,15 @@ class DefaultExtension extends MProvider {
         }
 
         const client = new Client();
+        let noRedirectClient = client;
+        try {
+            noRedirectClient = new Client({ "followRedirects": false });
+        } catch (e) {
+            noRedirectClient = client;
+        }
+
         const cookieMap = {};
+        const diag = [];
 
         const watchRes = await client.get(watchUrl, this.getHeaders(watchUrl));
         if (watchRes.statusCode !== 200) {
@@ -414,7 +437,7 @@ class DefaultExtension extends MProvider {
         const sourcesPath = sourcesMatch ? sourcesMatch[1].replace(/\\\//g, "/") : fallbackPath;
         const sourcesUrl = this.ensureAbsoluteUrl(sourcesPath);
 
-        const makeAjaxHeaders = () => {
+        const makeAjaxHeaders = (withManualCookie) => {
             const hdrs = {
                 "User-Agent": this.ua,
                 "Accept": "application/json",
@@ -423,18 +446,44 @@ class DefaultExtension extends MProvider {
                 "X-CSRF-TOKEN": csrfToken,
                 "X-Requested-With": "XMLHttpRequest"
             };
-            const ck = this.buildCookieHeader(cookieMap);
-            if (ck) hdrs["Cookie"] = ck;
+            if (withManualCookie) {
+                const ck = this.buildCookieHeader(cookieMap);
+                if (ck) hdrs["Cookie"] = ck;
+                if (cookieMap["XSRF-TOKEN"]) {
+                    try {
+                        hdrs["X-XSRF-TOKEN"] = decodeURIComponent(cookieMap["XSRF-TOKEN"]);
+                    } catch (e) {}
+                }
+            }
             return hdrs;
         };
 
-        const sourcesRes = await client.post(sourcesUrl, makeAjaxHeaders(), "");
+        // Try native cookie jar first so we do not overwrite cf_clearance
+        let useManualCookie = false;
+        let sourcesRes = await client.post(sourcesUrl, makeAjaxHeaders(false), {});
+        if (sourcesRes.statusCode === 419 || sourcesRes.statusCode === 403 || sourcesRes.statusCode === 400) {
+            useManualCookie = true;
+            sourcesRes = await client.post(sourcesUrl, makeAjaxHeaders(true), {});
+        }
+        if (sourcesRes.statusCode !== 200) {
+            // One final attempt with empty string body in case runtime rejects object body
+            sourcesRes = await client.post(sourcesUrl, makeAjaxHeaders(useManualCookie), "");
+        }
         if (sourcesRes.statusCode !== 200) {
             throw new Error(`Sources API HTTP ${sourcesRes.statusCode} at ${sourcesUrl}`);
         }
         this.extractCookies(sourcesRes.headers, cookieMap);
 
-        const sourcesData = JSON.parse(sourcesRes.body);
+        let sourcesData;
+        try {
+            sourcesData = JSON.parse(sourcesRes.body);
+        } catch (e) {
+            throw new Error(`Sources API non-JSON: ${String(sourcesRes.body || "").substring(0, 100)}`);
+        }
+        if (sourcesData && sourcesData.data && !sourcesData.streams && !sourcesData.files) {
+            sourcesData = sourcesData.data;
+        }
+
         let preferredQuality = "FHD";
         let preferredServer = "Any Server";
         try {
@@ -483,39 +532,50 @@ class DefaultExtension extends MProvider {
 
         collectGroup(sourcesData.streams, false);
         collectGroup(sourcesData.files, true);
+        diag.push(`cands=${candidates.length}`);
 
-        // Sort and cap to top 8 candidates to stay under witanime.site's rate limit
+        if (candidates.length === 0) {
+            throw new Error(`No stream tokens in /sources response (keys: ${Object.keys(sourcesData || {}).join(",")})`);
+        }
+
+        // Cap to top 5 candidates to stay fast and avoid witanime.site rate limits
         candidates.sort((a, b) => b.priority - a.priority);
-        const selected = candidates.slice(0, 8);
+        const selected = candidates.slice(0, 5);
 
-        // Unlock tokens and resolve gate targets sequentially to respect site rate limits
         const resolvedTargets = [];
         for (const item of selected) {
             try {
                 const kind = item.download ? "download" : "stream";
                 const unlockUrl = `${this.baseUrl}/watch/${kind}-source/${item.token}`;
-                const unlockRes = await client.post(unlockUrl, makeAjaxHeaders(), "");
+                let unlockRes = await client.post(unlockUrl, makeAjaxHeaders(useManualCookie), {});
+                if (unlockRes.statusCode !== 200 && unlockRes.statusCode !== 204) {
+                    unlockRes = await client.post(unlockUrl, makeAjaxHeaders(!useManualCookie), "");
+                }
                 this.extractCookies(unlockRes.headers, cookieMap);
 
                 const gateUrl = `${this.baseUrl}/watch/${kind}-gate/${item.token}`;
-                // Gate refuses requests with a Referer header
+                // Gate refuses requests that carry a Referer header
                 const gateHeaders = {
                     "User-Agent": this.ua,
                     "Sec-Fetch-Dest": item.download ? "document" : "iframe",
                     "Sec-Fetch-Mode": "navigate",
                     "Sec-Fetch-Site": "same-origin"
                 };
-                const ck = this.buildCookieHeader(cookieMap);
-                if (ck) gateHeaders["Cookie"] = ck;
-
-                const gateRes = await client.get(gateUrl, gateHeaders);
-                let hosterUrl =
-                    (gateRes.headers && (gateRes.headers["location"] || gateRes.headers["Location"])) || "";
-
-                if (!hosterUrl && gateRes.url && !gateRes.url.includes("/watch/")) {
-                    hosterUrl = gateRes.url;
+                if (useManualCookie) {
+                    const ck = this.buildCookieHeader(cookieMap);
+                    if (ck) gateHeaders["Cookie"] = ck;
                 }
 
+                const gateRes = await noRedirectClient.get(gateUrl, gateHeaders);
+                const locHeader = this.getHeader(gateRes.headers, "location");
+                const finalRespUrl = this.getResponseUrl(gateRes);
+
+                let hosterUrl = locHeader ? this.ensureAbsoluteUrl(locHeader) : "";
+                if (!hosterUrl && finalRespUrl && !finalRespUrl.includes("/watch/")) {
+                    hosterUrl = this.ensureAbsoluteUrl(finalRespUrl);
+                }
+
+                // If gate returned an intermediate HTML wrapper with iframe/video
                 if (!hosterUrl && gateRes.body) {
                     const gateDoc = new Document(gateRes.body);
                     const el = gateDoc.selectFirst("iframe[src], video[src], source[src]");
@@ -524,24 +584,42 @@ class DefaultExtension extends MProvider {
                     }
                 }
 
-                if (hosterUrl) {
-                    hosterUrl = this.ensureAbsoluteUrl(hosterUrl);
-                    resolvedTargets.push({ hosterUrl, title: item.label });
+                if (diag.length < 4) {
+                    diag.push(`${item.label}:u=${unlockRes.statusCode},g=${gateRes.statusCode},h=${hosterUrl ? this.getHost(hosterUrl) : "none"}`);
                 }
+
+                resolvedTargets.push({
+                    hosterUrl,
+                    gateBody: gateRes.body || "",
+                    gateFinalUrl: finalRespUrl || hosterUrl || gateUrl,
+                    title: item.label
+                });
             } catch (e) {
-                console.log(`Gate resolve error for ${item.label}: ${e}`);
+                diag.push(`err(${item.label}):${e}`);
             }
         }
 
-        // Extract playable streams from external hosters concurrently with per-host timeout
-        const extractPromises = resolvedTargets.map((target) => {
+        const runWithTimeout = (promise, ms) => {
+            if (typeof setTimeout !== "function") return promise;
             const timeoutGuard = new Promise((resolve) => {
-                setTimeout(() => resolve([]), 12000);
+                setTimeout(() => resolve([]), ms);
             });
-            return Promise.race([
-                this.extractFromHoster(target.hosterUrl, target.title),
-                timeoutGuard
-            ]);
+            return Promise.race([promise, timeoutGuard]);
+        };
+
+        const extractPromises = resolvedTargets.map((target) => {
+            const task = (async () => {
+                let found = [];
+                if (target.hosterUrl && !target.hosterUrl.includes("/watch/")) {
+                    found = await this.extractFromHoster(target.hosterUrl, target.title);
+                }
+                // Fallback: if Client auto-followed redirect into the hoster page, parse gateBody directly
+                if ((!found || found.length === 0) && target.gateBody) {
+                    found = await this.extractFromHtmlBody(target.gateBody, target.gateFinalUrl, target.title);
+                }
+                return found || [];
+            })();
+            return runWithTimeout(task, 12000);
         });
 
         const nestedResults = await Promise.all(extractPromises);
@@ -554,6 +632,10 @@ class DefaultExtension extends MProvider {
                 seenUrl[v.url] = true;
                 videos.push(v);
             }
+        }
+
+        if (videos.length === 0) {
+            throw new Error(`0 streams extracted | ${diag.join(" ; ")}`);
         }
 
         const getQualityRank = (qStr) => {
@@ -612,6 +694,12 @@ class DefaultExtension extends MProvider {
             if (host.includes("dailymotion") || host.includes("dai.ly")) {
                 return await this.customDailymotionExtractor(url, prefix);
             }
+            if (host.includes("ok.ru") || host.includes("odnoklassniki")) {
+                return await this.customOkruExtractor(url, prefix);
+            }
+            if (host.includes("streamtape") || host.includes("strtape")) {
+                return await this.customStreamtapeExtractor(url, prefix);
+            }
             if (host.includes("4shared")) {
                 return await this.customFourSharedExtractor(url, prefix);
             }
@@ -635,9 +723,67 @@ class DefaultExtension extends MProvider {
                     headers: this.getHeaders(url)
                 }];
             }
+
+            // Generic fallback for rotated hoster domains (fetch and inspect HTML body)
+            const client = new Client();
+            const res = await client.get(url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+            if (res.statusCode === 200 && res.body) {
+                return await this.extractFromHtmlBody(res.body, this.getResponseUrl(res) || url, prefix);
+            }
         } catch (e) {
             console.log(`Extractor error (${prefix}): ${e}`);
         }
+        return [];
+    }
+
+    // Parses an already-fetched hoster HTML body when redirects were auto-followed
+    async extractFromHtmlBody(html, pageUrl, prefix) {
+        if (!html || typeof html !== "string") return [];
+
+        if (html.includes("go_to_player(")) {
+            return await this.parseYonaplayHtml(html, prefix);
+        }
+        if (html.includes('id="downloadButton"') && html.includes("mediafire")) {
+            return this.parseMediafireHtml(html, prefix);
+        }
+        if (html.includes("_xt") && html.includes("videa")) {
+            const vidMatch = (pageUrl + " " + html).match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([A-Za-z0-9_-]{8,})/);
+            if (vidMatch) {
+                return await this.parseVideaHtml(html, vidMatch[1], prefix);
+            }
+        }
+        if (html.includes("player.src(") || html.includes("mp4upload")) {
+            const mp4 = this.parseMp4UploadHtml(html, prefix);
+            if (mp4.length > 0) return mp4;
+        }
+        if (html.includes("eval(function(p,a,c,k,e,d)")) {
+            const sw = await this.parseStreamWishHtml(html, pageUrl, prefix);
+            if (sw.length > 0) return sw;
+        }
+        if (html.includes("data-options") && (html.includes("ok.ru") || html.includes("ondemandHls") || html.includes("hlsManifestUrl"))) {
+            const ok = this.parseOkruHtml(html, prefix);
+            if (ok.length > 0) return ok;
+        }
+        if (html.includes("robotlink")) {
+            const st = this.parseStreamtapeHtml(html, prefix);
+            if (st.length > 0) return st;
+        }
+        if (html.includes('id="data-embed"')) {
+            const vd = this.parseVideasHtml(html, prefix);
+            if (vd.length > 0) return vd;
+        }
+
+        // Direct m3u8 / mp4 URL fallback inside HTML/scripts
+        const directMatch = html.replace(/\\\//g, "/").match(/https?:\/\/[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/i);
+        if (directMatch && !/\.vtt|\.srt|trailer|promo|ads/i.test(directMatch[0])) {
+            return [{
+                url: directMatch[0],
+                quality: prefix,
+                originalUrl: directMatch[0],
+                headers: { "User-Agent": this.ua, "Referer": pageUrl || `${this.baseUrl}/` }
+            }];
+        }
+
         return [];
     }
 
@@ -648,9 +794,11 @@ class DefaultExtension extends MProvider {
             "Referer": `${this.baseUrl}/`
         });
         if (res.statusCode !== 200) return [];
+        return await this.parseYonaplayHtml(res.body, prefix);
+    }
 
-        const matches = res.body.match(/go_to_player\('([^']+)'\)/g) || [];
-        const results = [];
+    async parseYonaplayHtml(html, prefix) {
+        const matches = html.match(/go_to_player\('([^']+)'\)/g) || [];
         for (const m of matches) {
             const raw = m.match(/go_to_player\('([^']+)'\)/)[1];
             let subUrl = raw;
@@ -665,18 +813,21 @@ class DefaultExtension extends MProvider {
 
             const subVideos = await this.extractFromHoster(subUrl, `${prefix} (Yona)`);
             if (subVideos && subVideos.length > 0) {
-                results.push(...subVideos);
-                break; // First working Yonaplay embed wins
+                return subVideos;
             }
         }
-        return results;
+        return [];
     }
 
     async customMediafireExtractor(url, prefix) {
         const client = new Client();
         const res = await client.get(url, { "User-Agent": this.ua });
         if (res.statusCode !== 200) return [];
-        const doc = new Document(res.body);
+        return this.parseMediafireHtml(res.body, prefix);
+    }
+
+    parseMediafireHtml(html, prefix) {
+        const doc = new Document(html);
         const btn = doc.selectFirst("a#downloadButton");
         const videoUrl = btn ? (btn.getHref || btn.attr("href") || "") : "";
         if (!videoUrl) return [];
@@ -685,6 +836,72 @@ class DefaultExtension extends MProvider {
             quality: prefix,
             originalUrl: videoUrl,
             headers: { "User-Agent": this.ua }
+        }];
+    }
+
+    async customOkruExtractor(url, prefix) {
+        const client = new Client();
+        const res = await client.get(url, {
+            "User-Agent": this.ua,
+            "Referer": "https://ok.ru/"
+        });
+        if (res.statusCode !== 200) return [];
+        return this.parseOkruHtml(res.body, prefix);
+    }
+
+    parseOkruHtml(html, prefix) {
+        const unescaped = html
+            .replace(/&quot;/g, '"')
+            .replace(/\\u0026/g, "&")
+            .replace(/\\\//g, "/")
+            .replace(/\\"/g, '"');
+
+        const videos = [];
+        const hlsMatch = unescaped.match(/"(?:hlsManifestUrl|ondemandHls)"\s*:\s*"(https?:\/\/[^"]+)"/);
+        if (hlsMatch) {
+            videos.push({
+                url: hlsMatch[1],
+                quality: `${prefix} (HLS)`,
+                originalUrl: hlsMatch[1],
+                headers: { "User-Agent": this.ua, "Referer": "https://ok.ru/" }
+            });
+        }
+
+        const vidRegex = /"name"\s*:\s*"(full|hd|sd|low|lowest|mobile)"\s*,\s*"url"\s*:\s*"(https?:\/\/[^"]+)"/g;
+        const nameMap = { full: "1080p", hd: "720p", sd: "480p", low: "360p", lowest: "240p", mobile: "144p" };
+        let m;
+        while ((m = vidRegex.exec(unescaped)) !== null) {
+            const qLabel = nameMap[m[1]] || m[1];
+            videos.push({
+                url: m[2],
+                quality: `${prefix} (${qLabel})`,
+                originalUrl: m[2],
+                headers: { "User-Agent": this.ua, "Referer": "https://ok.ru/" }
+            });
+        }
+        return videos;
+    }
+
+    async customStreamtapeExtractor(url, prefix) {
+        const client = new Client();
+        const res = await client.get(url, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
+        if (res.statusCode !== 200) return [];
+        return this.parseStreamtapeHtml(res.body, prefix);
+    }
+
+    parseStreamtapeHtml(html, prefix) {
+        const m = html.match(/robotlink['"]\)\.innerHTML\s*=\s*['"]([^'"]+)['"]\s*\+\s*\(['"]([^'"]+)['"]\)\.substring\((\d+)\)/);
+        if (!m) return [];
+        const part1 = m[1];
+        const part2 = m[2].substring(parseInt(m[3], 10));
+        let videoUrl = part1 + part2;
+        if (videoUrl.startsWith("//")) videoUrl = "https:" + videoUrl;
+        if (!videoUrl.startsWith("http")) videoUrl = "https://" + videoUrl.replace(/^\/+/, "");
+        return [{
+            url: videoUrl,
+            quality: prefix,
+            originalUrl: videoUrl,
+            headers: { "User-Agent": this.ua, "Referer": "https://streamtape.com/" }
         }];
     }
 
@@ -698,11 +915,12 @@ class DefaultExtension extends MProvider {
 
         const md5Match = res.body.match(/\/pass_md5\/[^'"\s]+/);
         if (!md5Match) return [];
-        const host = this.getHost(res.url || url);
+        const finalUrl = this.getResponseUrl(res) || url;
+        const host = this.getHost(finalUrl);
         const origin = `https://${host}`;
         const passRes = await client.get(origin + md5Match[0], {
             "User-Agent": this.ua,
-            "Referer": res.url || url
+            "Referer": finalUrl
         });
         if (passRes.statusCode !== 200 || !passRes.body.startsWith("http")) return [];
 
@@ -727,8 +945,10 @@ class DefaultExtension extends MProvider {
             "Referer": `${this.baseUrl}/`
         });
         if (res.statusCode !== 200) return [];
+        return await this.parseStreamWishHtml(res.body, this.getResponseUrl(res) || url, prefix);
+    }
 
-        const html = res.body;
+    async parseStreamWishHtml(html, pageUrl, prefix) {
         const match = html.match(/eval\(function\(p,a,c,k,e,d\).*?return p\}\('(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\('\|'\)/s);
         if (!match) return [];
 
@@ -768,23 +988,34 @@ class DefaultExtension extends MProvider {
                 } catch (e) {}
             }
         }
-        if (!linksObj) return [];
 
-        let masterUrl = linksObj.hls2 || linksObj.hls3 || linksObj.hls4;
+        let masterUrl = linksObj ? (linksObj.hls2 || linksObj.hls3 || linksObj.hls4) : "";
+        if (!masterUrl) {
+            const fileMatch = p.match(/file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/);
+            if (fileMatch) masterUrl = fileMatch[1];
+        }
         if (!masterUrl) return [];
 
-        const playerHost = this.getHost(url);
+        const playerHost = this.getHost(pageUrl) || "hgplaycdn.com";
         if (masterUrl.startsWith("/")) {
             masterUrl = "https://" + playerHost + masterUrl;
         }
 
+        const client = new Client();
         const playlistRes = await client.get(masterUrl, {
             "User-Agent": this.ua,
             "Accept": "*/*",
             "Origin": "https://" + playerHost,
             "Referer": "https://" + playerHost + "/"
         });
-        if (playlistRes.statusCode !== 200) return [];
+        if (playlistRes.statusCode !== 200) {
+            return [{
+                url: masterUrl,
+                quality: `${prefix} (Auto)`,
+                originalUrl: masterUrl,
+                headers: { "User-Agent": this.ua, "Referer": "https://" + playerHost + "/" }
+            }];
+        }
 
         const masterPlaylist = playlistRes.body;
         const qIdx = masterUrl.indexOf("?");
@@ -812,7 +1043,12 @@ class DefaultExtension extends MProvider {
                 headers: { "User-Agent": this.ua }
             });
         }
-        return videos;
+        return videos.length > 0 ? videos : [{
+            url: masterUrl,
+            quality: `${prefix} (Auto)`,
+            originalUrl: masterUrl,
+            headers: { "User-Agent": this.ua }
+        }];
     }
 
     async customVideaExtractor(url, prefix) {
@@ -820,12 +1056,13 @@ class DefaultExtension extends MProvider {
         const headers = { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` };
         const res = await client.get(url, headers);
         if (res.statusCode !== 200) return [];
-
         const videoIdMatch = url.match(/(?:\?v=|player\/v\/|videok\/[^\-]+\-)([^?#&]+)/);
         if (!videoIdMatch) return [];
-        const videoId = videoIdMatch[1];
+        return await this.parseVideaHtml(res.body, videoIdMatch[1], prefix);
+    }
 
-        const xtMatch = res.body.match(/_xt\s*=\s*"([^"]+)"/);
+    async parseVideaHtml(html, videoId, prefix) {
+        const xtMatch = html.match(/_xt\s*=\s*"([^"]+)"/);
         if (!xtMatch) return [];
 
         const nonce = xtMatch[1];
@@ -843,13 +1080,15 @@ class DefaultExtension extends MProvider {
         let randomSeed = "";
         for (let i = 0; i < 8; i++) randomSeed += chars.charAt(Math.floor(Math.random() * chars.length));
 
+        const client = new Client();
         const xmlUrl = `https://videa.hu/player/xml?v=${videoId}&_s=${randomSeed}&_t=${result.substring(0, 16)}`;
-        const xmlRes = await client.get(xmlUrl, headers);
+        const xmlRes = await client.get(xmlUrl, { "User-Agent": this.ua, "Referer": `${this.baseUrl}/` });
         if (xmlRes.statusCode !== 200) return [];
 
         let xmlText = xmlRes.body;
         if (!xmlText.startsWith("<?xml")) {
-            const key = result.substring(16) + randomSeed + (xmlRes.headers["x-videa-xs"] || "");
+            const xsHeader = this.getHeader(xmlRes.headers, "x-videa-xs") || "";
+            const key = result.substring(16) + randomSeed + xsHeader;
             const cipherBytes = this.base64ToBytes(xmlText);
             const S = [];
             for (let i = 0; i < 256; i++) S[i] = i;
@@ -907,8 +1146,11 @@ class DefaultExtension extends MProvider {
         if (res.statusCode !== 200 || res.body.includes("File was deleted") || res.body.includes("File Not Found")) {
             return [];
         }
+        return this.parseMp4UploadHtml(res.body, prefix);
+    }
 
-        const html = res.body;
+    parseMp4UploadHtml(html, prefix) {
+        const headers = { "User-Agent": this.ua, "Referer": "https://mp4upload.com/" };
         let script = "";
         const match = html.match(/eval\(function\(p,a,c,k,e,d\).*?return p\}\('(.*?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*?)'\.split\('\|'\)/s);
         if (match) {
@@ -1007,7 +1249,11 @@ class DefaultExtension extends MProvider {
         const client = new Client();
         const res = await client.get(url, { "User-Agent": this.ua });
         if (res.statusCode !== 200) return [];
-        const m = res.body.match(/<script[^>]*id="data-embed"[^>]*>([\s\S]*?)<\/script>/i);
+        return this.parseVideasHtml(res.body, prefix);
+    }
+
+    parseVideasHtml(html, prefix) {
+        const m = html.match(/<script[^>]*id="data-embed"[^>]*>([\s\S]*?)<\/script>/i);
         if (!m) return [];
         try {
             const data = JSON.parse(m[1]);
