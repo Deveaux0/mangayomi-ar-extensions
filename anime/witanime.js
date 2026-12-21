@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.40",
+    "version": "0.0.41",
     "pkgPath": "",
-    "notes": "Add working getSourcePreferences() menu, turn Debug Mode off by default, and prioritize working servers ahead of hgcloud.to"
+    "notes": "Add Skip Hgcloud preference (enabled by default) to speed up episode loading and reduce HTTP 429 risk on iOS"
 }];
 
 class DefaultExtension extends MProvider {
@@ -141,7 +141,7 @@ class DefaultExtension extends MProvider {
         const suffix = typeof idx === "number" ? `-${idx}` : "";
         return {
             url: `${this.baseUrl}/debug${suffix}.mp4`,
-            quality: `[v40] ${msg}`,
+            quality: `[v41] ${msg}`,
             originalUrl: `${this.baseUrl}/debug${suffix}.mp4`,
             headers: { "User-Agent": this.ua }
         };
@@ -571,14 +571,26 @@ class DefaultExtension extends MProvider {
                 data = data.data;
             }
 
-            let prefQ = "FHD", prefS = "Any Server", debugOn = false;
+            let prefQ = "FHD", prefS = "Any Server", skipHgcloud = true, debugOn = false;
             try {
                 const p = new SharedPreferences();
                 prefQ = p.get("pref_quality") || "FHD";
                 prefS = p.get("pref_server") || "Any Server";
+
+                // Default to true when untouched (null/undefined); only disable on explicit false/off
+                const rawSkip = p.get("pref_skip_hgcloud");
+                if (rawSkip === false || String(rawSkip || "").toLowerCase() === "false" || String(rawSkip || "").toLowerCase() === "off") {
+                    skipHgcloud = false;
+                }
+
                 const rawDbg = p.get("pref_debug");
                 debugOn = rawDbg === true || String(rawDbg || "").toLowerCase() === "true" || String(rawDbg || "").toLowerCase() === "on";
             } catch (e) {}
+
+            // Explicit Hgcloud preference overrides Skip Hgcloud so future app updates can be tested cleanly
+            if (prefS.toLowerCase().includes("hgcloud")) {
+                skipHgcloud = false;
+            }
 
             const bestByServer = {};
             const bonusDownloads = [];
@@ -587,7 +599,6 @@ class DefaultExtension extends MProvider {
             const prefQLow = prefQ.toLowerCase();
             const prefResTarget = prefQLow === "4k" ? 2160 : (prefQLow === "fhd" ? 1080 : (prefQLow === "hd" ? 720 : 0));
 
-            // Rank body-extractable servers ahead of hgcloud.to so iOS never wastes a slot before working hosts
             const hosterReliability = (low) => {
                 if (low.includes("videa")) return 100;
                 if (low.includes("mp4upload")) return 95;
@@ -646,6 +657,7 @@ class DefaultExtension extends MProvider {
                     if (!s || !s.token) continue;
                     const low = String(s.label || "").toLowerCase();
                     if (low.includes("mega")) continue;
+                    if (skipHgcloud && (low.includes("hgcloud") || low.includes("hglink"))) continue;
 
                     const item = buildMeta(s, qKey, false);
                     if (low.includes("4shared")) {
@@ -711,7 +723,7 @@ class DefaultExtension extends MProvider {
             if (selected.length === 0) {
                 return [this.diagRow(`0 playable tokens (${sess.mode}) keys=${Object.keys(data || {}).join(",")}`, 0)];
             }
-            diag.push(`ok(${sess.mode}) sel=${selected.map((x) => x.label).join("|")}`);
+            diag.push(`ok(${sess.mode}) skipHg=${skipHgcloud ? 1 : 0} sel=${selected.map((x) => x.label).join("|")}`);
 
             const targets = [];
             let hitRateLimit = false;
@@ -1384,6 +1396,14 @@ class DefaultExtension extends MProvider {
                 }
             },
             {
+                key: "pref_skip_hgcloud",
+                switchPreferenceCompat: {
+                    title: "Skip Hgcloud (Faster Loading)",
+                    summary: "Skip hgcloud.to unlocks on iOS where AnymeX hides redirects. Turn off if a future app update fixes redirects.",
+                    value: true
+                }
+            },
+            {
                 key: "pref_debug",
                 switchPreferenceCompat: {
                     title: "Debug Mode",
@@ -1394,4 +1414,4 @@ class DefaultExtension extends MProvider {
         ];
     }
 }
-// END OF WITANIME v0.0.40
+// END OF WITANIME v0.0.41
