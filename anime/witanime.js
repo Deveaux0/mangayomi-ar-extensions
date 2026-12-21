@@ -6,9 +6,9 @@ const mangayomiSources = [{
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.35",
+    "version": "0.0.36",
     "pkgPath": "",
-    "notes": "Fail fast on HTTP 429 without retries or Dart fallback and display clear rate-limit message",
+    "notes": "Remove clearTimeout call unsupported by AnymeX QuickJS runtime",
     "preferences": [
         {
             "key": "pref_quality",
@@ -101,18 +101,11 @@ class DefaultExtension extends MProvider {
 
     withTimeout(promise, ms, fallbackVal) {
         if (typeof setTimeout !== "function") return promise;
-        let timerId = null;
         const guard = new Promise((resolve) => {
-            timerId = setTimeout(() => resolve(fallbackVal), ms);
+            setTimeout(() => resolve(fallbackVal), ms);
         });
         return Promise.race([
-            promise.then((v) => {
-                if (timerId !== null) clearTimeout(timerId);
-                return v;
-            }, () => {
-                if (timerId !== null) clearTimeout(timerId);
-                return fallbackVal;
-            }),
+            promise.then((v) => v, () => fallbackVal),
             guard
         ]);
     }
@@ -136,7 +129,7 @@ class DefaultExtension extends MProvider {
     diagRow(msg) {
         return {
             url: `${this.baseUrl}/debug.mp4`,
-            quality: `[v35] ${msg}`,
+            quality: `[v36] ${msg}`,
             originalUrl: `${this.baseUrl}/debug.mp4`,
             headers: { "User-Agent": this.ua }
         };
@@ -1342,4 +1335,4 @@ class DefaultExtension extends MProvider {
         }];
     }
 }
-// END OF WITANIME v0.0.35
+// END OF WITANIME v0.0.36
