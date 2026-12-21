@@ -7,7 +7,7 @@
     "iconUrl": "https://witanime.site/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.0.39",
+    "version": "0.0.40",
     "notes": "Update domain to witanime.site and normalize relative URLs",
     "sourceCode": "",
     "sourceCodeUrl": "https://raw.githubusercontent.com/Deveaux0/mangayomi-ar-extensions/main/anime/witanime.js",
